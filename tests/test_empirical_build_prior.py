@@ -325,12 +325,14 @@ def test_custom_output_paths_reach_source_stages(tmp_path, monkeypatch, source_k
         str(desi_dir),
     ]
     if source_kind == "desi":
-        argv.extend(("--matrix-dir", str(matrix_dir)))
+        argv.extend(("--matrix-dir", str(matrix_dir), "--z-min", "0.2", "--z-max", "1.4"))
     monkeypatch.setattr(sys, "argv", argv)
     build_prior.main()
     source_command = next(command for command in calls if "build_source" in " ".join(command))
     assert source_command[source_command.index("--output-dir") + 1] == str(prior_dir)
     if source_kind == "desi":
+        assert source_command[source_command.index("--z-min") + 1] == "0.2"
+        assert source_command[source_command.index("--z-max") + 1] == "1.4"
         matrix_command = calls[0]
         assert matrix_command[matrix_command.index("--output-dir") + 1] == str(matrix_dir)
         assert matrix_command[matrix_command.index("--desi-dir") + 1] == str(desi_dir)

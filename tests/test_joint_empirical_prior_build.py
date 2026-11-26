@@ -66,6 +66,8 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
     )
     assert report["status"] == "complete"
     assert report["runtime"]["bed_supported"] is True
+    if direct_steps:
+        np.testing.assert_allclose([report["redshift_support"]["lower"], report["redshift_support"]["upper"]], [provenance["selection"]["prior_z_min"], 1])
     assert report["nf"]["training_source"] == ("observed_rows" if direct_steps else "kde_draws")
     for name, contents in before.items():
         assert (source / name).read_bytes() == contents
@@ -77,7 +79,7 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
             with np.load(out / "direct_fit_split.npz") as split:
                 assert len(split["validation"]) == 40
                 assert not np.intersect1d(split["fit"], split["validation"]).size
-                np.testing.assert_allclose(fitted["training_rows"], rows[split["fit"]])
+                np.testing.assert_allclose(fitted["training_rows"], rows[split["fit"]], atol=2e-6)
             assert report["multiscale_training"]["steps"] == direct_steps
         else:
             np.testing.assert_allclose(fitted["training_rows"], rows)
@@ -103,6 +105,7 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
         "kde_samples_triangle.png",
         "nf_samples_triangle.png",
         "kde_samples_gaussianized_triangle.png",
+        "nf_samples_gaussianized_triangle.png",
         "training_gaussianized_triangle.png",
         "lsst_colors.png",
         "validation/gaussianization.json",

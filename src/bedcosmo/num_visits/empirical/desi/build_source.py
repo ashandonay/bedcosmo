@@ -271,13 +271,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--template-param", type=Path, default=None)
     parser.add_argument(
-        "--prior-z-min",
+        "--z-min",
+        dest="prior_z_min",
         type=float,
         default=None,
         help="Override lower prior redshift bound; default uses the training population range (saved request for --prior-only)",
     )
     parser.add_argument(
-        "--prior-z-max",
+        "--z-max",
+        dest="prior_z_max",
         type=float,
         default=None,
         help="Override upper prior redshift bound; default uses the training population range (saved request for --prior-only)",

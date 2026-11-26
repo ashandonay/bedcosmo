@@ -144,7 +144,7 @@ def test_prior_only_resolves_saved_settings_without_changing_request(saved_build
             "--prior-only",
             "--output-dir",
             str(prior),
-            "--prior-z-min",
+            "--z-min",
             "0.5",
         ],
     )

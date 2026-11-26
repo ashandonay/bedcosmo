@@ -127,7 +127,7 @@ def build(
         "runtime": {
             "bed_supported": True,
             "density_type": "joint_pattern_flow",
-            "posterior_flow_type": "PatternNSF",
+            "posterior_flow_type": "MaskNSF",
             "loader": "bedcosmo.num_visits.empirical.joint_prior_flow:JointPriorFlow.load",
         },
         "software": {
@@ -166,6 +166,18 @@ def build(
             raise ValueError("Selected population differs from source build provenance")
         names = [f"a{i + 1}" for i in range(len(bank))] + ["log_c_scale", "z"]
         rows = table[names].to_numpy()
+        z_min, z_max = selection["prior_z_min"], selection["prior_z_max"]
+        # Continuous logits require open bounds. Move only endpoint observations
+        # inward by a numerical tolerance, keeping the physical support fixed.
+        if direct_multiscale_steps:
+            z_epsilon = 1e-6 * (z_max - z_min)
+            endpoint_rows = (rows[:, -1] < z_min + z_epsilon) | (rows[:, -1] > z_max - z_epsilon)
+            rows[:, -1] = np.clip(rows[:, -1], z_min + z_epsilon, z_max - z_epsilon)
+            provenance["redshift_support"] = {
+                "lower": z_min, "upper": z_max,
+                "endpoint_tolerance": z_epsilon,
+                "endpoint_rows_moved_inward": int(endpoint_rows.sum()),
+            }
         table.to_csv(out / "prior_training_table.csv", index=False)
         if direct_multiscale_steps:
             fit_idx, val_idx = direct_split(rows, seed)
@@ -202,6 +214,7 @@ def build(
                 epochs=epochs,
                 seed=seed,
                 output_dir=out,
+                redshift_bounds=(z_min, z_max),
             )
             scale = rows.std(axis=0)
             if np.any(scale <= 0):
@@ -271,6 +284,7 @@ def build(
         gaussian_sets = {
             "kde": model.gaussianize(kde)[1],
             "training": model.gaussianize(gaussian_reference)[1],
+            "nf": model.gaussianize(nf)[1],
         }
         primary = int(
             max(
@@ -280,6 +294,8 @@ def build(
         )
         for label, groups in gaussian_sets.items():
             for m, values in groups.items():
+                if len(values) < 3:
+                    continue
                 filename = f"{label}_samples_gaussianized_active{m}_triangle.png"
                 title = f"Gaussianized {label} rows: {m} active templates (conditional group; N={len(values)})"
                 save_triangle_plot(
@@ -292,9 +308,9 @@ def build(
                 )
                 if m == primary:
                     root_name = (
-                        "kde_samples_gaussianized_triangle.png"
-                        if label == "kde"
-                        else "training_gaussianized_triangle.png"
+                        "training_gaussianized_triangle.png"
+                        if label == "training"
+                        else f"{label}_samples_gaussianized_triangle.png"
                     )
                     shutil.copy2(out / "gaussianized_by_active_count" / filename, out / root_name)
         provenance["diagnostics"] = {
@@ -354,7 +370,7 @@ def build(
             "`validation/` includes NF/KDE/DESI comparisons, Gaussianization diagnostics "
             "and fresh samples. `lsst_colors.png` checks photometry through the copied bank. "
             "BED full-parameter training and joint EIG use density_type=joint_pattern_flow "
-            "with flow_type=PatternNSF and transform_input=false.\n"
+            "with flow_type=MaskNSF and transform_input=true.\n"
         )
         provenance["outputs"] = {
             str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
