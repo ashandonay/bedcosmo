@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Build a NumVisits empirical prior from a direct DESI Nearly-NMF basis."""
+"""Fit DESI spectral templates and galaxy coefficients for an empirical prior."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import subprocess
-import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -16,12 +14,7 @@ import pandas as pd
 import yaml
 
 from ..diagnostics_plots import plot_template_redshifts
-from ..paths import (
-    BUILD_PROVENANCE_FILENAME,
-    SED_PRIOR_KDE_NATIVE_FILENAME,
-    get_desi_training_data_dir,
-    get_prior_build_dir,
-)
+from ..paths import BUILD_PROVENANCE_FILENAME, get_desi_training_data_dir, get_prior_build_dir
 from ..provenance import write_provenance
 from ..template_config import default_empirical_parameters
 from ..templates import load_two_column_template, read_template_param
@@ -34,8 +27,6 @@ from .evaluate_factorization_methods import (
 from .extrapolation import extend_basis_for_lsst, plot_template_extrapolation
 from .support import lsst_support_limits, select_wavelength_support
 from .weighted_nmf import infer_coefficients
-
-KDE_MODULE = "bedcosmo.num_visits.empirical.fit_sed_prior_kde"
 
 
 def training_matrix_sha256(path):
@@ -314,13 +305,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--check-every", type=int, default=10)
     parser.add_argument("--relative-tolerance", type=float, default=1e-5)
     parser.add_argument("--patience", type=int, default=3)
-    parser.add_argument("--kde-sample", type=int, default=2000)
-    parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--skip-kde", action="store_true")
     parser.add_argument(
         "--prior-only",
         action="store_true",
-        help="Rebuild prior tables and KDEs from this build's saved basis and coefficients",
+        help="Rebuild the coefficient table and runtime config from saved basis and coefficients",
     )
     return parser.parse_args()
 
@@ -333,7 +321,7 @@ def require_compatible_checkpoints(
     request = {
         key: str(value.expanduser().resolve()) if isinstance(value, Path) else value
         for key, value in vars(args).items()
-        if key not in {"kde_sample", "seed", "skip_kde", "max_chi2_dof", "prior_only"}
+        if key not in {"max_chi2_dof", "prior_only"}
     }
     request.update(
         {
@@ -355,9 +343,8 @@ def require_compatible_checkpoints(
         path.write_text(json.dumps(request, indent=2, sort_keys=True) + "\n")
 
 
-def finish_prior_build(args, output_dir, weights_table):
-    """Write runtime config and fit KDEs for either a fresh or reused basis."""
-    weights_path = output_dir / "desi_eazy_empirical_weights.csv"
+def finish_prior_build(output_dir, weights_table):
+    """Write runtime config and diagnostics for a fresh or reused basis."""
     provenance_path = output_dir / BUILD_PROVENANCE_FILENAME
     metadata = json.loads(provenance_path.read_text())
     template = metadata["template"]
@@ -386,30 +373,6 @@ def finish_prior_build(args, output_dir, weights_table):
             print(f"Wrote template extrapolation diagnostic to {plot_path}")
         plt.close(figure)
         write_provenance(provenance_path, metadata)
-    if args.skip_kde:
-        return
-
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            KDE_MODULE,
-            "--weights-csv",
-            str(weights_path),
-            "--out",
-            str(output_dir / SED_PRIOR_KDE_NATIVE_FILENAME),
-            "--build-provenance",
-            str(provenance_path),
-            "--no-z-filter",
-            "--max-chi2-dof",
-            str(args.max_chi2_dof),
-            "--sample",
-            str(args.kde_sample),
-            "--seed",
-            str(args.seed),
-        ],
-        check=True,
-    )
 
 
 def rebuild_prior(args, output_dir):
@@ -486,8 +449,6 @@ def rebuild_prior(args, output_dir):
     metadata["prior_rebuild"] = {
         "basis_retrained": False,
         "training_matrix": str(matrix_path),
-        "kde_sample": args.kde_sample,
-        "seed": args.seed,
     }
     table.to_csv(output_dir / "desi_eazy_empirical_weights.csv", index=False)
     write_provenance(provenance_path, metadata)
@@ -497,10 +458,8 @@ def rebuild_prior(args, output_dir):
         f"{int(table.quality_pass.sum()):,} quality-passing rows",
         flush=True,
     )
-    finish_prior_build(args, output_dir, table)
-    print(
-        "Prior flows are not rebuilt by build_prior; retrain prior_flow --space both before BED use."
-    )
+    finish_prior_build(output_dir, table)
+    print("Build a density with python -m bedcosmo.num_visits.empirical.build_prior")
 
 
 def main() -> None:
@@ -599,10 +558,12 @@ def main() -> None:
     start_records: list[dict[str, object]] = []
     best_basis: np.ndarray | None = None
     best_metric = np.inf
+    starts_dir = output_dir / "nmf_starts"
+    starts_dir.mkdir(parents=True, exist_ok=True)
     for start in range(args.starts):
         seed = args.initialization_seed + 1000 * args.rank + start
-        basis_path = output_dir / f"start_{start}_basis.npz"
-        record_path = output_dir / f"start_{start}.json"
+        basis_path = starts_dir / f"start_{start}_basis.npz"
+        record_path = starts_dir / f"start_{start}.json"
         if basis_path.exists() and record_path.exists():
             basis = np.load(basis_path)["basis"]
             record = json.loads(record_path.read_text())
@@ -841,7 +802,7 @@ def main() -> None:
     print(f"Wrote {len(weights_table):,} supported prior rows to {weights_path}")
     print(f"Wrote template bank to {param_path}")
     print(f"Wrote build provenance to {provenance_path}")
-    finish_prior_build(args, output_dir, weights_table)
+    finish_prior_build(output_dir, weights_table)
 
 
 if __name__ == "__main__":

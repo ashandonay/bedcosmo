@@ -5,6 +5,20 @@ DESI B/R/Z coadds. NMF and coefficient fitting use **measured data only**.
 Finished templates are extrapolated afterward to cover LSST photometry over
 the requested prior redshift interval.
 
+For a complete prior, use the shared entry point. It builds a missing measured
+matrix from all eligible DESI spectra, learns the basis and coefficients, and
+fits the selected density:
+
+```bash
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --rank 8 --method spline
+```
+
+The stage commands below remain useful for changing matrix selection or
+rerunning a source build separately.
+The shared command accepts `--matrix-dir` for a new training matrix,
+`--training-matrix` for an existing one, `--prior-dir` for the finished bundle,
+and `--desi-dir` for raw DESI files when the matrix is built.
+
 ## Build the measured training matrix
 
 ```bash
@@ -16,7 +30,7 @@ python -m bedcosmo.num_visits.empirical.desi.build_matrix \
 `--z-min` and `--z-max` are optional hard cuts on **training galaxies**. Omit
 them to use the full eligible DESI population. They do not impose LSST coverage
 or add redshift buffers. These population cuts are independent of the target
-prior bounds passed to `build_prior`.
+prior bounds passed to `build_source`.
 
 The default output is the shared DESI training-data directory:
 
@@ -71,7 +85,7 @@ retained measured bins only. This fixed working rule is recorded as
 
 ### Measured wavelength support
 
-`build_prior` chooses the longest contiguous interval meeting its contributor
+`build_source` chooses the longest contiguous interval meeting its contributor
 threshold on the planned training split. The default requires 100 measured
 spectra per wavelength bin (ten per component for support rank 10).
 `--minimum-wavelength-contributors`, `--observations-per-component`, and
@@ -91,13 +105,19 @@ python -m bedcosmo.num_visits.empirical.desi.compare_ranks \
 
 This exploratory diagnostic reads the measured matrix, learns quick bases,
 and reports held-out spectral and measured-band LSST color errors. Its bases
-are not used by `build_prior`, which learns the production basis separately.
+are not used by `build_source`, which learns the production basis separately.
 
-## Build a rank-K NumVisits prior
+## Build a rank-K DESI source
 
-`build_prior` performs the production build in one command. It selects the best
+`build_source` fits the template basis and galaxy coefficients. Build either
+the ILR KDE or direct spline afterward with
+`python -m bedcosmo.num_visits.empirical.build_prior --source desi --method kde|spline`.
+The source builder selects the best
 of several Nearly-NMF initializations on validation spectra, reports the result
 on an untouched test split, and then refits the selected basis on all spectra.
+The resumable initialization basis and metric files are grouped under
+`<output-dir>/nmf_starts/`; the selected and polished basis and final
+source artifacts remain at the top level of the output directory.
 The training population is the matrix's selected DESI galaxies. NMF support,
 validation/test metrics, the final refit, coefficient solves, and fit-quality
 cuts all use measured pixels within the selected learned interval.
@@ -174,12 +194,16 @@ building:
 pip install -e '.[sed-prior,desi-basis]'
 ```
 
-### Rebuild only the prior from an existing basis
+### Rebuild the coefficient source from an existing basis
 
 ```bash
-python -m bedcosmo.num_visits.empirical.desi.build_prior \
+python -m bedcosmo.num_visits.empirical.desi.build_source \
   --build-name desi8 \
   --prior-only
+
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source desi --method kde --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
+  --no-z-filter --max-chi2-dof 1.5
 
 python -m bedcosmo.num_visits.empirical.train_sed_prior_flow \
   --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
@@ -187,8 +211,8 @@ python -m bedcosmo.num_visits.empirical.train_sed_prior_flow \
   --space both
 ```
 
-`--prior-only` overwrites the fit table, selection provenance, `prior_args.yaml`,
-KDEs, and diagnostic triangles in the existing build. It loads the learned and exported arrays from `desi_basis.npz`
+`--prior-only` overwrites the fit table, selection provenance, and `prior_args.yaml`
+in the existing build. It loads the learned and exported arrays from `desi_basis.npz`
 and the training matrix recorded in provenance (or `--training-matrix`), checks
 the matrix's SHA-256 fingerprint, target-ID order, wavelengths and the exported
 template bank, and reuses the
@@ -199,15 +223,15 @@ Full builds save the training-matrix fingerprint in provenance and checkpoint
 requests. Changing any matrix contents prevents reuse of cached coefficients
 or checkpoints. Older builds without a fingerprint require a new full build;
 no automatic metadata migration is performed.
-Redshift overrides and `--max-chi2-dof` control the new prior selection;
-`--skip-kde` updates the table, provenance, runtime YAML and template-redshift plot.
-Like the full build, this does not train prior flows. Rebuild them with the
-second command before BED use; old flows no longer describe the updated KDE.
+Redshift overrides and `--max-chi2-dof` control the new prior selection.
+The source rebuild updates the table, provenance, runtime YAML and template-redshift plot.
+Like the full build, this does not train a density. Run the shared prior builder
+afterward; an old density no longer describes the updated coefficient table.
 
-### Full basis and prior build
+### Full basis build
 
 ```bash
-python -m bedcosmo.num_visits.empirical.desi.build_prior \
+python -m bedcosmo.num_visits.empirical.desi.build_source \
   --rank 8
 ```
 
@@ -218,7 +242,7 @@ requesting a z=0.3–1.4 prior:
 
 ```bash
 python -m bedcosmo.num_visits.empirical.desi.build_matrix --max-spectra 0
-python -m bedcosmo.num_visits.empirical.desi.build_prior \
+python -m bedcosmo.num_visits.empirical.desi.build_source \
   --rank 8 --build-name desi8_measured \
   --prior-z-min 0.3 --prior-z-max 1.4 \
   --edge-extrapolation constant
@@ -232,12 +256,12 @@ dimension of the generated prior. Because the default build name is `desi8`,
 give other ranks their own build name. For example, the production K=4 build is:
 
 ```bash
-python -m bedcosmo.num_visits.empirical.desi.build_prior \
+python -m bedcosmo.num_visits.empirical.desi.build_source \
   --rank 4 \
   --build-name desi4
 ```
 
-That command writes the prior artifacts and four-component template bank under
+That command writes the source artifacts and four-component template bank under
 `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi4/`, with the components in
 its `templates/` subdirectory.
 
@@ -247,19 +271,20 @@ adds `empirical_prior/` internally: `--build-name desi6` resolves to
 location, use `--output-dir /path/to/build` instead. This applies to both full
 builds and `--prior-only`.
 
-With no path overrides, the prior artifacts are written to
+With no path overrides, the source artifacts are written to
 `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/` and the learned template
 bank to its `templates/` subdirectory. EAZY builds use the same self-contained
 component-plus-parameter-file layout.
 
 The command writes an EAZY-compatible component bank, the standard
-`desi_eazy_empirical_weights.csv`, build provenance, native and gaussianized KDE
-artifacts, and diagnostic triangle plots.
+`desi_eazy_empirical_weights.csv`, build provenance, and source diagnostics.
+Then run `empirical.build_prior --source desi --method kde` for the ILR KDE or
+`empirical.build_prior --source desi --method spline` for the direct joint-pattern spline.
 
 Whenever the saved template bank extends beyond its learned wavelength support,
 full builds and `--prior-only` rebuilds automatically save
 `template_extrapolation.png` and `template_extrapolation.pdf` in the build
-output directory, including with `--skip-kde`. The plot shows each full template,
+output directory. The plot shows each full template,
 close-ups of each extended edge, learned-support boundaries, connected saved
 samples at those boundaries, and conditional ±1σ bands derived from estimated
 template IVAR. Plot amplitudes and uncertainties share the same display
@@ -269,7 +294,7 @@ build provenance. Rendering uses the saved arrays and does not refit NMF or
 change the templates.
 
 Every full build and `--prior-only` rebuild also saves `template_redshifts.png`
-in the prior directory, including when `--skip-kde` is used. Each component
+in the prior directory. Each component
 shows its mean-normalized rest-frame shape in black, observed-frame curves at
 coefficient-weighted redshift percentiles (5th, median, 95th), and the
 coefficient-weighted redshift histogram alongside the full fitted population.
@@ -284,7 +309,7 @@ NumVisits applies `1 / (1 + z)` during redshifting, stored coefficient scales
 also include `(1 + z)`. NumVisits should use `flux_unit_scale: 1.0e-17` to apply
 the DESI coadd FLUX unit conversion.
 
-The build also writes an explicit KDE-backed `prior_args.yaml` beside the KDE.
+The source build also writes an explicit KDE-backed `prior_args.yaml`.
 It contains the resolved prior/template directories, seven ILR shape parameters
 for K=8, `log_c_scale`, `z`, and `flux_unit_scale: 1.0e-17`. This is useful for
 custom output paths and immediate KDE tests. The standard DESI8 runtime instead
@@ -310,7 +335,7 @@ Nearly-NMF implementation before running this comparison:
 pip install -e '.[desi-basis]'
 ```
 
-The generated basis, template bank, and KDE artifacts do not require
+The generated basis, template bank, and density artifacts do not require
 `nearly_nmf` merely to be loaded by NumVisits; it is a build-time dependency.
 
 Then run, for example:
@@ -359,7 +384,7 @@ selected training population; that matrix must also be measured-only.
 | [support.py](support.py) | Contributor-based learned support and LSST wavelength demand |
 | [weighted_nmf.py](weighted_nmf.py) | Weighted coefficient inference and reconstruction error |
 | [evaluate_factorization_methods.py](evaluate_factorization_methods.py) | Factorization, validation and test metrics |
-| [build_prior.py](build_prior.py) | Production NMF/prior build, export normalization and `estimate_template_ivar` |
+| [build_source.py](build_source.py) | Production NMF/prior build, export normalization and `estimate_template_ivar` |
 | [extrapolation.py](extrapolation.py) | Edge fits, finished-template extensions and response-holdout diagnostics |
 | [../diagnostics_plots.py](../diagnostics_plots.py) | Measured contributor coverage and coefficient-weighted template redshifts |
 

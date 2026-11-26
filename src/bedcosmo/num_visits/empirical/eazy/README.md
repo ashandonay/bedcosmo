@@ -12,10 +12,10 @@ The EAZY workflow:
 4. fits nonnegative template coefficients to each spectrum;
 5. separates the normalized template mixture from its overall flux scale;
 6. applies the configured spectrum-quality cuts across the selected HEALPix
-   patches; and
-7. trains native and gaussianized KDE artifacts over the ILR mixture
-   coordinates, `log_c_scale`, and redshift. Prior normalizing flows are a
-   separate shared step described in the parent README.
+   patches and combines the fitted coefficients.
+
+The shared [`empirical.build_prior`](../README.md) command then fits the ILR
+KDE over the mixture coordinates, `log_c_scale`, and redshift.
 
 ## Self-contained prior layout
 
@@ -49,15 +49,22 @@ Both standard EAZY banks are normalized to unit integrated template flux over
 overall amplitude, so this normalization convention does not restrict galaxy
 brightness.
 
-## Build a complete EAZY12 prior
+## Build an EAZY12 source and KDE
 
-The end-to-end entry point downloads missing inputs, fits every requested
-HEALPix patch, combines the successful fits, records build provenance, and
-trains the KDE artifacts:
+The shared entry point downloads missing inputs, fits every requested HEALPix
+patch, combines the successful fits, records provenance, and trains the KDE:
 
 ```bash
-python -m bedcosmo.num_visits.empirical.eazy.build_prior
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --template-source eazy12 --method kde
 ```
+
+`eazy.build_source` remains available to rerun the source stage directly.
+Its `--output-dir` places the bank, per-patch fits, combined table, candidate
+manifest and provenance under a custom directory. The shared builder exposes
+this location as `--prior-dir` and accepts a custom DESI tree with `--desi-dir`.
+The completed KDE build also writes `prior_args.yaml` in that directory for
+`./submit.sh train num_visits empirical --prior-args-path <absolute-path>`.
 
 Its principal outputs are written under:
 
@@ -77,14 +84,12 @@ Useful bounded or partial builds include:
 
 ```bash
 # Small pipeline test
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
+python -m bedcosmo.num_visits.empirical.eazy.build_source \
   --build-name empirical_prior/eazy12-test \
   --n-max 600
 
-# Fit one patch without training the final KDE
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
-  --healpix 23040 \
-  --skip-kde
+# Fit one patch
+python -m bedcosmo.num_visits.empirical.eazy.build_source --healpix 23040
 ```
 
 ## Build an EAZY6 prior
@@ -93,7 +98,8 @@ Select the six-component bank; the builder derives both its template path and
 its `empirical_prior/eazy6` output directory:
 
 ```bash
-python -m bedcosmo.num_visits.empirical.eazy.build_prior --template-source eazy6
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --template-source eazy6 --method kde
 ```
 
 At runtime, `template_source: eazy6` or `template_source: eazy12` in
@@ -109,15 +115,16 @@ to physical flux units.
 
 | Module or script | Purpose |
 |---|---|
-| `build_prior` | Run the complete fit, combine, provenance, and KDE workflow. |
+| `build_source` | Download inputs, fit spectra, combine coefficients, and record provenance. |
+| `../build_prior` | Fit the KDE density from the completed coefficient source. |
 | `fit_eazy_weights_to_desi` | Fit or plot a single DESI HEALPix patch. |
 | `combine_healpix_weights` | Combine patch-level coefficient tables. |
 | `compare_healpix_prior_params` | Compare coefficient distributions between patches. |
 | `run_healpix_fits.sh` | Run patch fits sequentially with shell-configurable settings. |
 | `run_healpix_diagnostic_plots.sh` | Regenerate plots from existing patch fits. |
 
-The shell helpers are optional; `build_prior` is the recommended entry point
-for a reproducible full build.
+The shell helpers are optional; `build_source` is the recommended entry point
+for a reproducible EAZY source.
 
 ## Reduced EAZY banks
 

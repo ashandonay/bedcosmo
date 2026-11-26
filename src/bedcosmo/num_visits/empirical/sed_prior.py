@@ -188,10 +188,14 @@ def snapshot_sed_prior(
     if normalize_prior_source(config_density_type(out)) == "joint_pattern_flow":
         dest = Path(artifacts_dir) / EMPIRICAL_ARTIFACT_DIR
         dest.mkdir(parents=True, exist_ok=True)
-        for name in ["joint_prior_flow.pt", "joint_kde_fit.npz", "build_provenance.json"]:
-            shutil.copy2(prior_root / name, dest / name)
+        joint_root = prior_root / "joint_prior"
+        if not joint_root.is_dir():
+            joint_root = prior_root
+        shutil.copy2(prior_root / "joint_prior_flow.pt", dest / "joint_prior_flow.pt")
+        for name in ["joint_kde_fit.npz", "build_provenance.json"]:
+            shutil.copy2(joint_root / name, dest / name)
         shutil.copytree(
-            prior_root / TEMPLATE_BANK_SUBDIR, dest / TEMPLATE_BANK_SUBDIR, dirs_exist_ok=True
+            joint_root / TEMPLATE_BANK_SUBDIR, dest / TEMPLATE_BANK_SUBDIR, dirs_exist_ok=True
         )
         return out
     src = prior_root / SED_PRIOR_KDE_NATIVE_FILENAME

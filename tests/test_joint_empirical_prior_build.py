@@ -11,15 +11,16 @@ import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from build_joint_empirical_prior import build
+from build_joint_prior_impl import build
 
 from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow
 from bedcosmo.num_visits.empirical.sed_prior import EmpiricalSedPrior
 
 
-@pytest.mark.parametrize("direct_steps", [0, 1])
-def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps):
-    source, out = tmp_path / "source", tmp_path / "joint"
+@pytest.mark.parametrize("direct_steps,colocated", [(0, False), (1, False), (1, True)])
+def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, colocated):
+    source = tmp_path / "source"
+    out = source / "joint_prior" if colocated else tmp_path / "joint"
     (source / "templates").mkdir(parents=True)
     rng = np.random.default_rng(11)
     a = rng.uniform(0.1, 0.9, 200)
@@ -43,7 +44,7 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps):
         )
     provenance = {
         "selection": {
-            "prior_z_min": 0.2,
+            "prior_z_min": float(np.nextafter(rows[:, -1].min(), np.inf)),
             "prior_z_max": 1,
             "max_chi2_dof": 1.5,
             "n_prior_quality_pass": 201,
@@ -87,6 +88,12 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps):
         assert fitted["bandwidth"] == 0.1
     loaded = JointPriorFlow.load(out / "joint_prior_flow.pt")
     assert loaded.metadata["build_provenance"]["status"] == "complete"
+    if colocated:
+        assert (source / "joint_prior_flow.pt").read_bytes() == (
+            out / "joint_prior_flow.pt"
+        ).read_bytes()
+    else:
+        assert not (source / "joint_prior_flow.pt").exists()
     assert np.isfinite(loaded.log_prob(loaded.sample(100, seed=6))).all()
     runtime = EmpiricalSedPrior.from_joint_path(out / "joint_prior_flow.pt", pool_size=256)
     assert runtime.sample_batch(12).shape == (12, 5)

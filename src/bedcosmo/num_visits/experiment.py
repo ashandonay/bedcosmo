@@ -516,7 +516,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             raise RuntimeError(
                 "empirical NumVisits with transform_input=True requires "
                 "gaussianizer_state in the KDE artifact. Rebuild with "
-                "`python -m bedcosmo.num_visits.empirical.eazy.build_prior` "
+                "`python -m bedcosmo.num_visits.empirical.eazy.build_source` "
                 "(do not pass --no-gaussianizer)."
             )
 
@@ -758,7 +758,12 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             )
 
         prior_root = Path(prior_root)
-        template_dir = prior_root / "templates"
+        joint_root = prior_root / "joint_prior"
+        template_dir = (
+            joint_root / "templates"
+            if normalize_prior_source(density_type) == "joint_pattern_flow" and joint_root.is_dir()
+            else prior_root / "templates"
+        )
         kde_path = prior_root / SED_PRIOR_KDE_NATIVE_FILENAME
         if self.global_rank == 0 and self.verbose:
             print(f"Loading empirical prior from {prior_root}")

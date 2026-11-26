@@ -11,6 +11,12 @@ Each source produces the same runtime interface: an ILR coefficient prior, an
 overall flux scale, redshift, a spectral-template bank, and optional prior
 normalizing flows consumed by `NumVisits` (`cosmo_model: empirical`).
 
+A direct joint-pattern spline can be built into `<source>/joint_prior/`. The
+completed `joint_prior_flow.pt` is also saved in `<source>/` beside
+`sed_prior_kde_native.joblib`. Its matching template bank and build diagnostics
+stay under `joint_prior/`. Set `density_type: joint_pattern_flow` to use the
+spline or `density_type: kde` to use the ILR KDE from the same source path.
+
 Source-specific build tools are organized under [`eazy/`](eazy/) for EAZY
 template fits and [`desi/`](desi/) for bases learned directly from DESI spectra.
 Runtime selection discovers direct-DESI builds from their
@@ -20,11 +26,57 @@ their names to the package.
 KDE, flow, simplex, template-loading, and runtime code remains shared here.
 Direct-DESI matrices now contain measured pixels only. Training redshift cuts
 (`desi.build_matrix --z-min/--z-max`) are independent of the target prior range
-(`desi.build_prior --prior-z-min/--prior-z-max`). NMF learns on sufficiently
+(`desi.build_source --prior-z-min/--prior-z-max`). NMF learns on sufficiently
 measured wavelength support; only finished templates are extrapolated to LSST
 coverage. See the [DESI build guide](desi/README.md) for commands and provenance.
 When template edges are extended, DESI builds also save `template_extrapolation.png`
-and `.pdf` with edge close-ups and uncertainty bands, including with `--skip-kde`.
+and `.pdf` with edge close-ups and uncertainty bands.
+
+The shared builder is the one-command entry point for a BED prior:
+
+```bash
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --rank 8 --method spline
+python -m bedcosmo.num_visits.empirical.build_prior --source eazy --template-source eazy12 --method kde
+```
+
+For DESI, a missing measured training matrix is built from all eligible spectra,
+then a missing coefficient source is fitted. For EAZY, a missing source downloads
+the template bank and fits coefficients directly to DESI spectra. Existing
+matrix and source inputs are reused. The selected density is then fitted under
+`$SCRATCH/bedcosmo/num_visits/empirical_prior/<variant>/`.
+`--prior-dir` selects where the source, density and BED config are saved, for
+either source family. `--matrix-dir` selects where a new direct-DESI training
+matrix and its manifests are saved; `--training-matrix` instead selects an
+existing matrix. `--desi-dir` selects the local DESI coadd/Redrock tree when
+the source needs raw spectra. `--max-spectra` controls creation of a missing
+matrix, and `--n-max` bounds EAZY spectra per patch. If a source is already
+complete, source-building options are rejected rather than silently ignored.
+Use source-specific `build_source` commands for manual stage reruns.
+
+```bash
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source desi --rank 6 --method kde \
+  --desi-dir /data/desi --matrix-dir /data/bedcosmo/desi-matrix \
+  --prior-dir /data/bedcosmo/desi6
+```
+
+The KDE writes `sed_prior_kde_native.joblib` beside the coefficient table.
+The spline writes `joint_prior_flow.pt` there and keeps its fit split, diagnostics,
+and template snapshot under `joint_prior/`. Both use the same source build;
+the direct DESI KDE and spline read its recorded redshift and quality selection.
+For an EAZY coefficient build, use `--source eazy --method kde`. The direct-fit
+spline currently requires a DESI-learned source.
+
+The completed directory contains a BED config: `prior_args.yaml` for KDE and
+`prior_args_spline.yaml` for the direct spline. Pass its absolute path with
+`--prior-args-path`. The spline posterior requires `--flow-type PatternNSF
+--transform-input false`:
+
+```bash
+./submit.sh train num_visits empirical \
+  --prior-args-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/prior_args_spline.yaml" \
+  --flow-type PatternNSF --transform-input false
+```
 
 
 **Compare the alternative joint-pattern prior with ILR:** the new method models
@@ -57,10 +109,12 @@ constraint. CLR remains the internal intermediate (`ilr = clr·V`,
 
 ### Build the source data and KDE
 
-For an EAZY12 prior:
+For an EAZY12 prior, one command runs both stages:
 
 ```bash
-python -m bedcosmo.num_visits.empirical.eazy.build_prior
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --method kde \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12"
 ```
 
 Default `--build-name empirical_prior/eazy12` writes:
@@ -81,9 +135,9 @@ The shared DESI input is `$SCRATCH/bedcosmo/desi/tiny_dr1/`. Every prior build
 owns its exact EAZY-compatible bank under `templates/`; the KDE/flow and its
 component spectra therefore move and snapshot as one unit.
 
-`build_prior` also writes ``build.log`` and ``build_provenance.json`` into that
+`eazy.build_source` writes ``build.log`` and ``build_provenance.json`` into that
 directory. The provenance records the template bank, template normalization
-interval, spectral fitting and selection cuts, input paths, and KDE request.
+interval, spectral fitting and selection cuts, and input paths.
 Each HEALPix fit also has a ``fit_provenance.json`` beside its CSV. Combining
 patches rejects incompatible template/normalization settings, and the build
 provenance is embedded in the KDE artifact so NumVisits can validate and reuse
@@ -98,7 +152,7 @@ rest-frame matrix, then learn the production basis and coefficient prior:
 python -m bedcosmo.num_visits.empirical.desi.build_matrix \
   --max-spectra 0
 
-python -m bedcosmo.num_visits.empirical.desi.build_prior --rank 8
+python -m bedcosmo.num_visits.empirical.desi.build_source --rank 8
 ```
 
 This writes the prior to `num_visits/empirical_prior/desi8/` and its template
@@ -151,19 +205,19 @@ Existing outputs are skipped unless `--force-desi` or `--force-fit` is set.
 
 ```bash
 # KDE only (fits + combine already done)
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
-  --build-name empirical_prior/eazy12 \
-  --skip-desi --skip-fit --skip-combine
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --method kde \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12"
 
-# Single patch, no KDE
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
-  --healpix 23040 --skip-kde
+# Single patch source fit
+python -m bedcosmo.num_visits.empirical.eazy.build_source \
+  --healpix 23040
 
 # Refit all patches after changing fit settings
-python -m bedcosmo.num_visits.empirical.eazy.build_prior --force-fit
+python -m bedcosmo.num_visits.empirical.eazy.build_source --force-fit
 
 # Classic 6-template EAZY bank (separate scratch tree; 7D ILR prior)
-python -m bedcosmo.num_visits.empirical.eazy.build_prior --template-source eazy6
+python -m bedcosmo.num_visits.empirical.eazy.build_source --template-source eazy6
 ```
 
 Train against that build with the same `cosmo_model: empirical`, overriding the
@@ -191,11 +245,10 @@ that the parameter file exists under that build's `templates/` directory.
 | `--desi-dir` | `$SCRATCH/bedcosmo/desi/tiny_dr1` | Local DESI tree root |
 | `--n-max` | all candidates | Subsample per patch (testing only) |
 | `--z-min` | `0.01` | Redshift floor at candidate selection |
-| `--max-chi2-dof` | `1.2` | Quality cut in fits and KDE table |
+| `--max-chi2-dof` | `1.2` | Quality cut in fits |
 | `--force-desi` | off | Re-download DESI even if coadd exists |
 | `--force-fit` | off | Re-fit even if per-patch CSV exists |
-| `--skip-desi/fit/combine/kde` | off | Run subset of steps |
-| `--kde-sample` | `20000` | Post-save KDE diagnostic triangles (`0` to skip) |
+| `--skip-desi/fit/combine` | off | Run subset of source steps |
 
 ---
 
@@ -203,9 +256,10 @@ that the parameter file exists under that build's `templates/` directory.
 
 | File | Role |
 |------|------|
-| `eazy/build_prior.py` | **EAZY orchestrator:** DESI download → fits → combine → KDE |
-| `desi/build_matrix.py` | DESI selection → manifests → rest-frame training matrix (input to `desi/build_prior.py`) |
-| `desi/build_prior.py` | **Direct DESI orchestrator:** basis learning → full-population refit → KDE |
+| `eazy/build_source.py` | **EAZY source:** DESI download → fits → combine |
+| `desi/build_matrix.py` | DESI selection → manifests → rest-frame training matrix (input to `desi/build_source.py`) |
+| `desi/build_source.py` | **Direct DESI source:** basis learning → full-population refit → coefficient table |
+| `build_prior.py` | Select the ILR KDE or direct spline density from an existing coefficient source |
 | `desi/compare_ranks.py` | Optional diagnostic: held-out error of quick NMF bases at several ranks |
 | `paths.py` | Default scratch paths (`get_prior_kde_path`, `get_desi_data_dir`, …) |
 | `desi_get_dr_subset.py` | Download DESI DR1 coadd + redrock for selected HEALPix patches |
@@ -246,7 +300,7 @@ basis learning additionally uses the rest-frame matrix stored beside it.
 
 **Notebook:** `experiments/num_visits/notebooks/empircal_prior.ipynb`
 
-**Environment:** run all pipeline steps in the `bedcosmo` conda env (`pip install -e ".[sed-prior]"` for `fitsio`). Invoke scripts as modules, e.g. `python -m bedcosmo.num_visits.empirical.eazy.build_prior`.
+**Environment:** run all pipeline steps in the `bedcosmo` conda env (`pip install -e ".[sed-prior]"` for `fitsio`). Invoke scripts as modules, e.g. `python -m bedcosmo.num_visits.empirical.eazy.build_source`.
 
 ---
 
@@ -290,11 +344,12 @@ weights.
 ### End-to-end pipeline
 
 ```text
-eazy/build_prior.py  (one command; steps skip existing outputs)
+eazy/build_source.py  (one command; steps skip existing outputs)
   Step 1  ensure DESI coadd + redrock under desi/tiny_dr1/
   Step 2  eazy/fit_eazy_weights_to_desi.py  →  num_visits/<build>/healpix/hp*/desi_eazy_empirical_weights.csv
   Step 3  eazy/combine_healpix_weights.py   →  num_visits/<build>/desi_eazy_empirical_weights.csv
-  Step 4  fit_sed_prior_kde.py → sed_prior_kde_native.joblib
+empirical/build_prior.py --source eazy --method kde
+          fit_sed_prior_kde.py → sed_prior_kde_native.joblib
         ↓
 diagnostic_plots.py all         →  diagnostics/{clr_triangle,redshift_histograms,...}/
 eazy/run_healpix_diagnostic_plots.sh → per-patch fit triangles (optional; skipped during build)
@@ -599,7 +654,7 @@ pass the path explicitly for DESI8 or a reduced EAZY build.
 
 ## Coverage and template activation (`diagnostics_plots.py`)
 
-For an existing DESI build, `desi.build_prior --prior-only` rebuilds the
+For an existing DESI build, `desi.build_source --prior-only` rebuilds the
 coefficient-row selection and KDE without retraining the basis. See
 [DESI prior-only rebuild](desi/README.md#rebuild-only-the-prior-from-an-existing-basis);
 prior flows must then be retrained separately.
@@ -676,7 +731,7 @@ heatmap/histogram bin count (defaults 70/24). No build files are modified.
 Pass `--log-flux` for logarithmic y-axes in the top and middle template rows.
 Nonpositive flux is masked, not replaced by a floor; histograms remain linear.
 `--flux-max 20` caps all template panels at 20 in mean-normalized flux units.
-DESI `build_prior` automatically saves this diagnostic as `template_redshifts.png`
+DESI `build_source` automatically saves this diagnostic as `template_redshifts.png`
 in each build directory, with a cap of 12, including prior-only and skip-KDE builds.
 On linear axes their range is 0–20; histogram axes are unaffected. This crops
 the display only and does not change template data or normalization.
@@ -998,28 +1053,29 @@ approximation quality or posterior/EIG sensitivity.
 
 ### Pattern-preserving joint NF prior
 
-For a self-contained build of the alternative method, reuse an existing
-direct-DESI build's fitted coefficients and extrapolated templates:
+Build the direct-fit spline from an existing direct-DESI build's fitted
+coefficients and extrapolated templates, keeping the checkpoint beside its KDE:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 \
-python scripts/build_joint_empirical_prior.py \
-  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
-  --output-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2"
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
+  --epochs 100 --direct-multiscale-steps 1000 --seed 197
 ```
 
 This rebuilds the joint KDE, trains the NF, exposes its Gaussianization, validates
 fresh draws and LSST photometry, and creates physical and conditional-Gaussian
 sample triangles. It snapshots the coefficient table, template bank and upstream
 provenance; writes its own `build_provenance.json`, `request.json` and `build.log`;
-and fingerprints source and output artifacts. The output must be new and outside
-the source build. It does not rerun NMF, coefficient fitting or template extension.
+and fingerprints source and output artifacts. The `joint_prior/` output must
+be new; on success the checkpoint is also saved as `<source>/joint_prior_flow.pt`
+beside the KDE. The builder does not rerun NMF, coefficient fitting or template extension.
 `source_prior_args.yaml` preserves the upstream ILR configuration as history;
 it is not a runtime configuration for the alternative method.
 
-Defaults are bandwidth 0.1, 120,000 NF training draws, 150 epochs per group,
+Defaults are bandwidth 0.1, 120,000 NF training draws, 100 epochs per group,
 20,000 fresh draws per validation population, 2,000 draws per triangle plot,
-two CPU threads and seed 23. Set these with `--bandwidth`, `--n-samples`,
+two CPU threads and seed 197. Set these with `--bandwidth`, `--n-samples`,
 `--epochs`, `--validation-samples`, `--plot-samples`, `--threads`, and `--seed`.
 The shared NF architecture and checkpoint-selection settings match the defaults
 of the standalone flow stage below. This command runs locally on CPU, without
@@ -1262,8 +1318,8 @@ Legacy layouts (`desi_eazy_hp*` at scratch root, `desi_eazy_empirical_prior_full
 | Step | Command / setting |
 |------|-------------------|
 | **Configured source** | `desi8` (`empirical_prior/desi8`, including `templates/`) |
-| **DESI8 build** | `desi.build_matrix --max-spectra 0`, then `desi.build_prior --rank 8` |
-| **EAZY12 build** | `python -m bedcosmo.num_visits.empirical.eazy.build_prior` |
+| **DESI8 build** | `desi.build_matrix --max-spectra 0`, then `desi.build_source --rank 8` |
+| **EAZY12 build** | `python -m bedcosmo.num_visits.empirical.eazy.build_source` |
 | EAZY fit | **NNLS**, **L1** norm, **`z_min=0.01`**, all candidates (no `--n-max`) |
 | KDE | **ILR**, **smooth**, \(\varepsilon=10^{-5}\), bandwidth **0.3** |
 | NF bijector | **`gaussianizer_state` in KDE artifact** (not rebuilt at train/eval) |
@@ -1511,7 +1567,7 @@ hard component draws and uses a straight-through gradient for the component
 weights. The likelihood term still marginalizes the components exactly.
 The audit writes both selected checkpoints and their validation histories.
 
-Use `scripts/build_joint_empirical_prior.py --direct-multiscale-steps 1000`
+Use `python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline --direct-multiscale-steps 1000`
 to write a runnable build of the larger direct-fit spline. The default
 branch of that builder fits the prior NF to KDE draws. See the
 [NumVisits run commands](../../../../experiments/num_visits/README.md#build-and-run-the-direct-multiscale-desi-spline)

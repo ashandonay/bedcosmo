@@ -157,6 +157,30 @@ def test_joint_prior_pool_snapshot_and_frozen_source_resolution(prior, tmp_path)
     ].shape == (10, 1)
 
 
+def test_colocated_joint_prior_snapshots_its_own_template_bank(prior, tmp_path):
+    joint = tmp_path / "joint_prior"
+    (joint / "templates").mkdir(parents=True)
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates/test.param").write_text("1 old.dat 1.0\n")
+    (joint / "templates/test.param").write_text("1 new.dat 1.0\n")
+    (joint / "templates/new.dat").write_text("1000 1\n14000 1\n")
+    (joint / "build_provenance.json").write_text('{"kind": "joint"}')
+    np.savez(joint / "joint_kde_fit.npz", training_rows=prior.sample(100))
+    args = {
+        "density_type": "joint_pattern_flow",
+        "prior_dir": str(tmp_path),
+        "template_param": "test.param",
+    }
+    dest = tmp_path / "run/artifacts"
+    snapshot_sed_prior(args, dest)
+    frozen = dest / "empirical"
+    assert (frozen / "joint_prior_flow.pt").read_bytes() == (
+        tmp_path / "joint_prior_flow.pt"
+    ).read_bytes()
+    assert (frozen / "templates/test.param").read_text() == "1 new.dat 1.0\n"
+    assert (frozen / "build_provenance.json").read_text() == '{"kind": "joint"}'
+
+
 def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path):
     import pyro
 

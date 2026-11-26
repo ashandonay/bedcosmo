@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from bedcosmo.num_visits.empirical.desi.build_prior import (
+from bedcosmo.num_visits.empirical.desi.build_source import (
     normalize_basis_for_export,
     physical_prior_coefficients,
     resolve_prior_redshift_limits,
