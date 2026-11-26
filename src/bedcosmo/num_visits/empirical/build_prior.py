@@ -53,8 +53,7 @@ def main() -> None:
         "--max-spectra", type=int, default=None, help="DESI matrix size (default: all)"
     )
     parser.add_argument("--n-max", type=int, default=None, help="EAZY spectra per HEALPix patch")
-    parser.add_argument("--prior-z-min", type=float, default=None)
-    parser.add_argument("--prior-z-max", type=float, default=None)
+    parser.add_argument("--z-max", type=float, default=None, help="DESI prior redshift upper bound")
     parser.add_argument("--sample", type=int, default=2000, help="KDE diagnostic draws")
     parser.add_argument("--seed", type=int, default=197)
     parser.add_argument("--max-chi2-dof", type=float, default=None)
@@ -84,8 +83,7 @@ def main() -> None:
                 args.training_matrix,
                 args.matrix_dir,
                 args.max_spectra,
-                args.prior_z_min,
-                args.prior_z_max,
+                args.z_max,
             )
         ):
             parser.error("DESI matrix, rank, and prior redshift options do not apply to EAZY")
@@ -109,8 +107,8 @@ def main() -> None:
             args.desi_dir,
             args.max_spectra,
             args.n_max,
-            args.prior_z_min,
-            args.prior_z_max,
+            args.z_min if args.source == "desi" else None,
+            args.z_max,
         )
     ):
         parser.error("Source-building options were provided, but this source already exists")
@@ -160,10 +158,10 @@ def main() -> None:
                 "--training-matrix",
                 str(matrix),
             ]
-            if args.prior_z_min is not None:
-                command.extend(("--prior-z-min", str(args.prior_z_min)))
-            if args.prior_z_max is not None:
-                command.extend(("--prior-z-max", str(args.prior_z_max)))
+            if args.z_min is not None:
+                command.extend(("--z-min", str(args.z_min)))
+            if args.z_max is not None:
+                command.extend(("--z-max", str(args.z_max)))
         else:
             command = [
                 sys.executable,
@@ -219,7 +217,7 @@ def main() -> None:
             str(args.seed),
         ]
         max_chi2_dof = args.max_chi2_dof
-        z_min = args.z_min
+        z_min = args.z_min if args.source == "eazy" else None
         if args.source == "desi":
             if max_chi2_dof is None:
                 max_chi2_dof = source_metadata["selection"]["max_chi2_dof"]
@@ -239,7 +237,7 @@ def main() -> None:
         if args.bandwidth is not None:
             command.extend(("--bandwidth", str(args.bandwidth)))
     else:
-        if args.z_min is not None or args.no_z_filter:
+        if args.no_z_filter:
             parser.error("Spline selection uses the redshift bounds saved by build_source")
         if args.max_chi2_dof is not None:
             parser.error("Spline selection uses the quality cut saved by build_source")

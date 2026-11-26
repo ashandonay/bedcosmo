@@ -306,7 +306,7 @@ def _sample_validation_score(training, validation, mu, std, lower, upper, seed):
     return score
 
 
-def _prior_structure(target, config, seed, *, pad_bounds):
+def _prior_structure(target, config, seed, *, pad_bounds, redshift_bounds=None):
     lower, upper = target.lower[-2:].copy(), target.upper[-2:].copy()
     if pad_bounds:
         # Use the same training-only domain for both fits, with room for observed
@@ -315,6 +315,8 @@ def _prior_structure(target, config, seed, *, pad_bounds):
         lower -= padding
         upper += padding
         lower[1] = max(0, lower[1])
+    if redshift_bounds is not None:
+        lower[1], upper[1] = redshift_bounds
     atomic = target.counts == 1
     if np.all(atomic):
         raise ValueError("No continuous patterns to train a flow")
@@ -383,6 +385,7 @@ def train(
     direct=False,
     validation_rows=None,
     select_by_samples=False,
+    redshift_bounds=None,
 ):
     """Fit from KDE draws or directly from the observed rows."""
     import torch
@@ -394,7 +397,10 @@ def train(
             "Direct training or sample selection requires separate observed validation rows"
         )
     config = {"hidden": [hidden, hidden], "transforms": transforms, "bins": bins}
-    model = _prior_structure(target, config, seed, pad_bounds=validation_rows is not None)
+    model = _prior_structure(
+        target, config, seed, pad_bounds=validation_rows is not None,
+        redshift_bounds=redshift_bounds,
+    )
     metadata = model.metadata
     metadata.update(
         training_source="observed_rows" if direct else "kde_draws",

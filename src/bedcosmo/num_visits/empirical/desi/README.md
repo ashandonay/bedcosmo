@@ -124,7 +124,7 @@ cuts all use measured pixels within the selected learned interval.
 
 After factorization and unit-integral normalization, each finished component
 is extended to cover full tabulated LSST `ugrizy` bandpasses over
-`--prior-z-min` to `--prior-z-max`. These bounds default to the matrix's actual
+`--z-min` to `--z-max`. These bounds default to the matrix's actual
 training redshift extrema and may be set independently. They are never reduced
 by the measured contributor threshold. Only fitted galaxies inside the requested
 prior interval contribute to the coefficient prior: extending templates cannot
@@ -244,7 +244,7 @@ requesting a z=0.3–1.4 prior:
 python -m bedcosmo.num_visits.empirical.desi.build_matrix --max-spectra 0
 python -m bedcosmo.num_visits.empirical.desi.build_source \
   --rank 8 --build-name desi8_measured \
-  --prior-z-min 0.3 --prior-z-max 1.4 \
+  --z-min 0.3 --z-max 1.4 \
   --edge-extrapolation constant
 ```
 
