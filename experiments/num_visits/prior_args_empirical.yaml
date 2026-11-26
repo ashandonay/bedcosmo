@@ -14,8 +14,9 @@
 #   ./submit.sh train num_visits empirical --prior-density-type kde
 #
 # Rebuild the selected prior with:
-#   python -m bedcosmo.num_visits.empirical.eazy.build_prior          # full eazy12
-#   python -m bedcosmo.num_visits.empirical.eazy.build_prior --template-source eazy6
+#   python -m bedcosmo.num_visits.empirical.build_prior --source eazy --template-source eazy12 --method kde
+#   python -m bedcosmo.num_visits.empirical.build_prior --source eazy --template-source eazy6 --method kde
+#   python -m bedcosmo.num_visits.empirical.build_prior --source desi --rank 8 --method spline
 #   python -m bedcosmo.num_visits.empirical.eazy.reduced.build_reduced_template_prior \
 #     --templates T7+T10
 

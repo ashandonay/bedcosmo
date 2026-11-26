@@ -149,15 +149,13 @@ and extrapolated templates as shared fixed inputs:
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 \
-python scripts/build_joint_empirical_prior.py \
-  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
-  --output-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2" \
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
   --bandwidth 0.1 --n-samples 120000 --epochs 150 \
   --validation-samples 20000 --plot-samples 2000 --threads 2 --seed 23
 ```
 
-These are the command's defaults. Output must be a new directory outside the
-source build. Training uses the standalone NF stage's default architecture,
+The output is `<source>/joint_prior/`; it must not already exist. Training uses the standalone NF stage's default architecture,
 batch size and early-stopping patience. The builder selects the source build's
 recorded quality/redshift population and verifies its size. No old ILR KDE is
 loaded or refitted. No NMF, spectral fitting or template extrapolation is rerun:

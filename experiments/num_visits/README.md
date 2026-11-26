@@ -348,14 +348,14 @@ reuses those coefficients and the extrapolated templates.
 
 ```bash
 export SCRATCH="${SCRATCH:-$HOME/scratch}"
-SOURCE="$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift"
-PRIOR="$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_direct_multiscale"
-python scripts/build_joint_empirical_prior.py \
-  --prior-dir "$SOURCE" --output-dir "$PRIOR" \
+SOURCE="$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8"
+PRIOR="$SOURCE/joint_prior"
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
+  --prior-dir "$SOURCE" \
   --epochs 100 --direct-multiscale-steps 1000 --seed 197
 
 ./submit.sh train num_visits empirical --local --gpus 1 --debug \
-  --prior-args-path prior_args_joint.yaml --prior-prior-dir "$PRIOR" \
+  --prior-args-path prior_args_joint.yaml --prior-prior-dir "$SOURCE" \
   --flow-type PatternNSF --transform-input false \
   --total-steps 20 --n-particles-per-device 25
 ```
@@ -363,11 +363,13 @@ python scripts/build_joint_empirical_prior.py \
 The build reserves roughly 20% of rows per sufficiently populated exact
 mask for checkpoint selection, fits a 96-wide, five-transform, 12-bin
 spline directly on the remaining rows, then applies the same multiscale
-objective as the large-spline audit. It emits a complete prior directory,
-including `joint_prior_flow.pt`, validation diagnostics, and the saved
-split. The KDE artifact is built from the fit partition and used for
+objective as the large-spline audit. It writes `joint_prior_flow.pt` beside
+the source KDE in `$SOURCE`, with the flow's own templates, validation
+diagnostics, provenance, and saved split under `$SOURCE/joint_prior/`.
+The joint KDE artifact is built from the fit partition and used for
 diagnostics. This fresh build can produce a different checkpoint from the
-offline two-split audit. The BED run snapshots the build selected by
-`--prior-prior-dir` and populates its prior pool from that NF.
+offline two-split audit. `density_type: joint_pattern_flow` selects the spline;
+`density_type: kde` selects the native KDE. The BED run snapshots the selected
+checkpoint and its matching template bank.
 For a longer run, remove `--debug` and set the step budget and execution
 mode appropriate to the destination GPU or scheduler.

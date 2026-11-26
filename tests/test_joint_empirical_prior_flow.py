@@ -15,8 +15,26 @@ from bedcosmo.num_visits.empirical.joint_prior_flow import (
     build_flow,
     decode_rows,
     encode_rows,
+    initialize_direct_prior,
     train,
 )
+
+
+def test_multiple_one_template_rows_form_a_continuous_auxiliary_face():
+    rows = np.array(
+        [
+            [1.0, 0.0, 3.0, 0.3],
+            [1.0, 0.0, 4.0, 0.5],
+            [1.0, 0.0, 5.0, 0.8],
+            [0.4, 0.6, 3.5, 0.4],
+            [0.6, 0.4, 4.5, 0.7],
+            [0.5, 0.5, 4.0, 0.6],
+        ]
+    )
+    target = JointPatternMixture(rows, bandwidth=0.1)
+    model = initialize_direct_prior(target, seed=9, hidden=8, transforms=1, bins=4)
+    assert 1 in model.groups
+    assert model.groups[1]["std"].min() > 0
 
 
 def test_stick_roundtrip_and_physical_jacobian():

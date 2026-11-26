@@ -57,8 +57,9 @@ def build(
 ):
     """Reuse the measured spectral fits; rebuild every statistical prior stage."""
     prior_dir, out = Path(prior_dir).resolve(), Path(output_dir).resolve()
-    if out == prior_dir or prior_dir in out.parents:
-        raise ValueError("Output must be a new directory outside the source build")
+    colocated = out == prior_dir / "joint_prior"
+    if out == prior_dir or (prior_dir in out.parents and not colocated):
+        raise ValueError("Output must be outside the source build or its joint_prior directory")
     if (
         not np.isfinite(bandwidth)
         or bandwidth <= 0
@@ -154,13 +155,16 @@ def build(
     with (out / "build.log").open("w", buffering=1) as log, redirect_stdout(log):
         table = load_prior_training_table(
             out / "desi_eazy_empirical_weights.csv",
-            z_min=selection["prior_z_min"],
+            z_min=None,
             max_chi2_dof=selection["max_chi2_dof"],
         )
-        table = table[table["z"] <= selection["prior_z_max"]].copy()
+        if (table["z"] < selection["prior_z_min"] - 1e-10).any() or (
+            table["z"] > selection["prior_z_max"] + 1e-10
+        ).any():
+            raise ValueError("Quality-selected rows fall outside the recorded prior redshift range")
         if len(table) != selection["n_prior_quality_pass"]:
             raise ValueError("Selected population differs from source build provenance")
-        names = [f"a{i+1}" for i in range(len(bank))] + ["log_c_scale", "z"]
+        names = [f"a{i + 1}" for i in range(len(bank))] + ["log_c_scale", "z"]
         rows = table[names].to_numpy()
         table.to_csv(out / "prior_training_table.csv", index=False)
         if direct_multiscale_steps:
@@ -281,7 +285,7 @@ def build(
                 save_triangle_plot(
                     out / "gaussianized_by_active_count",
                     values[:plot_samples],
-                    [f"g{i+1}" for i in range(m + 1)],
+                    [f"g{i + 1}" for i in range(m + 1)],
                     filename=filename,
                     title=title,
                     panel_size=1.35,
@@ -315,7 +319,7 @@ def build(
                     label=label,
                     color=color,
                 )
-            ax.set(xlabel=f"{bands[j]} − {bands[j+1]}", ylabel="Density")
+            ax.set(xlabel=f"{bands[j]} − {bands[j + 1]}", ylabel="Density")
             ax.legend()
         fig.savefig(out / "lsst_colors.png", dpi=170)
         plt.close(fig)
@@ -367,6 +371,8 @@ def build(
             (out / "joint_prior_flow.pt").read_bytes()
         ).hexdigest()
         provenance_path.write_text(json.dumps(provenance, indent=2))
+        if colocated:
+            shutil.copy2(out / "joint_prior_flow.pt", prior_dir / "joint_prior_flow.pt")
         print(f"Completed self-contained joint prior build: {out}")
     return provenance
 

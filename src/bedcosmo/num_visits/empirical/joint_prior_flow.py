@@ -323,7 +323,10 @@ def _prior_structure(target, config, seed, *, pad_bounds):
         if atomic[i]:
             atomic_rows[i] = target.rows[members[0]]
             atomic_rows[i, :-2] /= atomic_rows[i, :-2].sum()
-        elif np.any(target.rows[members].std(axis=0)[np.r_[target.patterns[i], True, True]] == 0):
+        elif np.any(target.rows[members, -2:].std(axis=0) == 0) or (
+            target.patterns[i].sum() > 1
+            and np.any(target.rows[members, :-2][:, target.patterns[i]].std(axis=0) == 0)
+        ):
             raise ValueError(
                 "Non-singleton degenerate pattern requires explicit lower-dimensional modeling"
             )
