@@ -164,13 +164,14 @@ Each entry under `parameters` defines a `distribution` (type + bounds), optional
 | `prior_args_shapefit.yaml` | `analysis: shapefit`; omega-basis cosmology (and `w0`, `wa` for `base_w_wa`) matching the emulators' training box, plus the `omega_m_domain` and `high_z_matter_dom` constraints |
 | `prior_args_posterior*.yaml` | Posterior-informed priors, per model/dataset |
 | `prior_args_dr1_tempered_<model>.yaml` | `prior_args_hrdrag.yaml`'s box and constraints plus a `PriorFlow` fit to the tempered DESI DR1 BAO posterior (see below), one per BAO model |
+| `prior_args_dr1_tempered_shapefit_<model>.yaml` | `prior_args_shapefit.yaml`'s box and constraints plus a `PriorFlow` fit to the tempered DESI DR1 ShapeFit-alone posterior (see below), for `base` and `base_w_wa` |
 
 ### Flow priors (`prior_flow_path`)
 
 `prior_flow_path` (absolute; environment variables such as `$SCRATCH` are expanded) replaces the box with a normalizing flow, in one of two formats:
 
 - **A conditional bedcosmo posterior checkpoint** (`checkpoint_*.pt` from an earlier run), evaluated at the nominal context. The `prior_args_posterior*.yaml` files use this format.
-- **An unconditional `bedcosmo.prior_flow.PriorFlow`** (`train_prior_flow`, also used by num_visits' SED prior), fit over the model's parameters in `models.yaml` order and in the YAML's raw units (`hrdrag` before its `multiplier`). Its `feature_names` must match the model's parameters. The `parameters` box and the `constraints` still apply: the flow is truncated to them. Samples come from rejection, and the EIG's prior log-density is the flow's minus the log of its mass inside the support, estimated from 10⁶ flow draws at start-up. The flow samples and scores on the experiment's device. On a GPU, start-up (those 10⁶ draws plus the parameter bijector's 10⁷) takes about 15 s for `base` and about 70 s for `base_omegak_w_wa`, since an autoregressive flow samples one dimension at a time. The same draws on CPU take several minutes for `base_omegak_w_wa`. `analysis: bao` only.
+- **An unconditional `bedcosmo.prior_flow.PriorFlow`** (`train_prior_flow`, also used by num_visits' SED prior), fit over the model's parameters in `models.yaml` order and in the YAML's raw units (`hrdrag` before its `multiplier`). Its `feature_names` must match the model's parameters. The `parameters` box and the `constraints` still apply: the flow is truncated to them. Samples come from rejection, and the EIG's prior log-density is the flow's minus the log of its mass inside the support, estimated from 10⁶ flow draws at start-up. The flow samples and scores on the experiment's device. On a GPU, start-up (those 10⁶ draws plus the parameter bijector's 10⁷) takes about 15 s for `base` and about 70 s for `base_omegak_w_wa`, since an autoregressive flow samples one dimension at a time. The same draws on CPU take several minutes for `base_omegak_w_wa`. Both analyses take one; for `analysis: shapefit` the `omega_m_domain` constraint truncates the flow on the derived Ωm, and its Gaussian `omega_b` and `n_s` are not truncated.
 
 ### Tempered DESI DR1 posterior (`prior.py`)
 
@@ -206,6 +207,17 @@ Validation of the flows the YAMLs point at:
 | `base_omegak_w_wa` | 2 | 0.013 | 0.075 | 0.48% | 1.9 | 0.02% | 0.31% |
 
 `base_w`'s flow under-covers ~0.3% of its target, at the thin low-Ωm tip of its Ωm–w0–h·r_d ridge (median Ωm ≈ 0.09, w0 at its upper cutoff), in every variant tried: more capacity, decorrelating the inputs, and logit-mapping the box edges (the last two made coverage worse for every model). That region is mostly Ωm < 0.1, which the prior is meant to keep small anyway. Leakage is truncated at runtime.
+
+### Tempered DESI DR1 ShapeFit posterior (`shapefit_prior.py`)
+
+`python -m bedcosmo.num_tracers.prior --analysis shapefit --surrogate <surrogate>.pt ...` samples `π_box(θ) · L_SF(θ)^(1/T)` over a `models.yaml["shapefit"]` model. `π_box` is `prior_args_shapefit.yaml`'s box, Gaussian `omega_b` and `n_s`, and constraints. `L_SF` is the Gaussian likelihood of DESI 2024 V's ShapeFit-alone compressed fits (Appendix A): per tracer, (D_V/r_d, D_H/D_M, fσ_s8, m) at DESI's z_eff, with the six tracers independent. The theory is tracer-forecast-emulator's `shapefit.dr1_likelihood`, the ShapeFit mean labels' own extractor (tracer-forecast-emulator 0.4.1 or later). One evaluation is a CLASS run, so the chain runs on an MLP surrogate of it. `shapefit_prior.py` draws design cosmologies (`design`), fits the surrogate to tracer-forecast-emulator's exact evaluations of them (`fit`), and checks the finished chain by importance-reweighting rows with exact evaluations (`reweight`). Its module docstring gives the full workflow. `fit_prior_flow.py` then fits the flow as for BAO.
+
+The `prior_args_dr1_tempered_shapefit_<model>.yaml` files point at flows in `$SCRATCH/bedcosmo/num_tracers/priors/dr1_tempered_shapefit/`. ShapeFit alone constrains fσ_s8 rather than A_s, so `ln10A_s` spans most of its box at either T, and `omega_b` and `n_s` stay at their Gaussian priors.
+
+| Model | T | Ωm 0.1–99.9% | Exact reweight ESS | worst KS | KL (nats) | `|log w|>1` | coverage 99.9% | coverage >3 | leakage |
+|---|---|---|---|---|---|---|---|---|---|
+| `base` | 16 | 0.20–0.45 | 0.9998 | 0.013 | 0.015 | 0.21% | 1.1 | 0.03% | 0.22% |
+| `base_w_wa` | 2 | 0.18–0.45 | 0.994 | 0.017 | 0.064 | 0.98% | 2.3 | 0.05% | 0.67% |
 
 ## Likelihood Model
 

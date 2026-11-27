@@ -618,10 +618,6 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 )
 
             if is_prior_flow_file(prior_flow_path):
-                if self.analysis != "bao":
-                    raise NotImplementedError(
-                        f"An unconditional PriorFlow prior supports analysis='bao' only, got {self.analysis!r}"
-                    )
                 prior_flow = PriorFlow.load(prior_flow_path).to(self.device)
                 prior_flow_metadata = {
                     "transform_input": False,
@@ -1285,12 +1281,17 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             counts["total"] += flat.shape[0]
 
     def _in_prior_support(self, samples):
-        """Mask of rows inside the uniform bounds and the sum constraints; samples (..., n_params)."""
+        """Mask of rows inside the uniform bounds and the constraints; samples (..., n_params)."""
         inside = torch.ones(samples.shape[:-1], dtype=torch.bool, device=samples.device)
         for i, name in enumerate(self.cosmo_params):
             if isinstance(self.prior[name], dist.Uniform):
                 inside &= (samples[..., i] > self.prior[name].low) & (samples[..., i] < self.prior[name].high)
-        for constraint in self.param_constraints.values():
+        for name, constraint in self.param_constraints.items():
+            if name == "omega_m_domain":
+                # Bounds the derived Omega_m, not the sum of its parameters.
+                inside &= self._omega_m_in_domain(
+                    *(samples[..., self.cosmo_params.index(p)] for p in self._OMEGA_M_COUPLED))
+                continue
             total = sum(samples[..., self.cosmo_params.index(p)] for p in constraint["affected_parameters"])
             bounds = constraint["bounds"]
             if "lower" in bounds:

@@ -1,4 +1,7 @@
-"""Tempered DESI DR1 BAO-only posterior, sampled as a realistic num_tracers prior.
+"""Tempered DESI DR1 posteriors, sampled as realistic num_tracers priors.
+
+This module holds the BAO-only target and the sampler; ``--analysis shapefit`` samples
+the ShapeFit-alone target of ``bedcosmo.num_tracers.shapefit_prior`` instead.
 
 The target is the box prior times the tempered DR1 likelihood::
 
@@ -183,6 +186,23 @@ def integrated_autocorr_time(chain, c=5.0):
     return np.array(taus)
 
 
+def tempered_target(analysis, cosmo_model, temperature, prior_args_path, surrogate=None, device="cpu"):
+    """The tempered DR1 target of an analysis: bao's distances, or shapefit's surrogate."""
+    if analysis == "bao":
+        if surrogate is not None:
+            raise ValueError("the bao target needs no surrogate")
+        return TemperedDR1Posterior(cosmo_model, temperature, prior_args_path, device)
+    if analysis == "shapefit":
+        from bedcosmo.num_tracers.shapefit_prior import TemperedDR1ShapeFitPosterior
+
+        if surrogate is None:
+            raise ValueError("the shapefit target needs a surrogate (shapefit_prior fit)")
+        return TemperedDR1ShapeFitPosterior(
+            cosmo_model, temperature, prior_args_path, surrogate, device
+        )
+    raise ValueError(f"analysis must be 'bao' or 'shapefit', got {analysis!r}")
+
+
 def sample_tempered_posterior(
     cosmo_model,
     temperature,
@@ -191,16 +211,22 @@ def sample_tempered_posterior(
     prior_args_path="prior_args.yaml",
     seed=0,
     device="cpu",
+    analysis="bao",
+    surrogate=None,
 ):
     """Draw from pi_box * L_DR1^(1/T); returns (samples (N, D), metadata).
 
     The first half of the steps is burn-in; the rest is thinned by the largest
     autocorrelation time. Raises if the kept half spans fewer than 50 of them.
     """
-    target = TemperedDR1Posterior(cosmo_model, temperature, prior_args_path, device)
+    target = tempered_target(analysis, cosmo_model, temperature, prior_args_path, surrogate, device)
     generator = torch.Generator().manual_seed(seed)
-    ref = torch.tensor([_REFERENCE[p] for p in target.param_names], dtype=torch.float64)
-    scale = torch.tensor([_REFERENCE_SCALE[p] for p in target.param_names], dtype=torch.float64)
+    if analysis == "shapefit":
+        from bedcosmo.num_tracers.shapefit_prior import REFERENCE, REFERENCE_SCALE
+    else:
+        REFERENCE, REFERENCE_SCALE = _REFERENCE, _REFERENCE_SCALE
+    ref = torch.tensor([REFERENCE[p] for p in target.param_names], dtype=torch.float64)
+    scale = torch.tensor([REFERENCE_SCALE[p] for p in target.param_names], dtype=torch.float64)
     x0 = (
         ref + scale * torch.randn(n_walkers, len(ref), generator=generator, dtype=torch.float64)
     ).to(device)
@@ -215,15 +241,28 @@ def sample_tempered_posterior(
     thin = max(1, int(math.ceil(tau.max())))
     samples = kept[::thin].reshape(-1, len(ref)).numpy()
     metadata = {
+        "analysis": analysis,
         "cosmo_model": cosmo_model,
         "temperature": target.temperature,
         "param_names": target.param_names,
         "prior_args_path": str(target.prior_args_path),
         "prior_args_sha256": _sha256(target.prior_args_path),
-        "bao_mean": str(DR1_BAO_MEAN),
-        "bao_mean_sha256": _sha256(DR1_BAO_MEAN),
-        "bao_cov": str(DR1_BAO_COV),
-        "bao_cov_sha256": _sha256(DR1_BAO_COV),
+    }
+    if analysis == "bao":
+        metadata.update(
+            bao_mean=str(DR1_BAO_MEAN),
+            bao_mean_sha256=_sha256(DR1_BAO_MEAN),
+            bao_cov=str(DR1_BAO_COV),
+            bao_cov_sha256=_sha256(DR1_BAO_COV),
+        )
+    else:
+        metadata.update(
+            surrogate=str(target.surrogate_path.resolve()),
+            surrogate_sha256=_sha256(target.surrogate_path),
+            surrogate_validation=target.surrogate_meta["validation"],
+            surrogate_theory_files=target.surrogate_meta["theory_files"],
+        )
+    metadata.update({
         "n_walkers": n_walkers,
         "n_steps": n_steps,
         "burn_in": n_steps // 2,
@@ -232,7 +271,7 @@ def sample_tempered_posterior(
         "acceptance": acceptance,
         "seed": seed,
         "bedcosmo_commit": _git_commit(),
-    }
+    })
     return samples, metadata
 
 
@@ -255,7 +294,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
+    ap.add_argument("--analysis", choices=("bao", "shapefit"), default="bao")
     ap.add_argument("--cosmo-model", required=True)
+    ap.add_argument(
+        "--surrogate",
+        default=None,
+        help="shapefit: the theory surrogate (bedcosmo.num_tracers.shapefit_prior fit).",
+    )
     ap.add_argument("--temperature", type=float, required=True)
     ap.add_argument(
         "--out", required=True, help="Output .npz: samples (N, D) and a JSON metadata string."
@@ -275,6 +320,8 @@ def main(argv=None):
         prior_args_path=args.prior_args,
         seed=args.seed,
         device=args.device,
+        analysis=args.analysis,
+        surrogate=args.surrogate,
     )
     out = Path(args.out).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)

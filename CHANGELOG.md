@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.3.0] - 2026-12-05
+
+### Added
+
+- **Tempered DESI DR1 ShapeFit priors**: `prior_args_dr1_tempered_shapefit_base.yaml` (T = 16) and
+  `prior_args_dr1_tempered_shapefit_base_w_wa.yaml` (T = 2) put a `PriorFlow` fit to
+  `π_box · L_SF^(1/T)` over `prior_args_shapefit.yaml`'s box, where `L_SF` is DESI 2024 V's compressed
+  ShapeFit-alone likelihood. The new `bedcosmo.num_tracers.shapefit_prior` builds the chain's surrogate of
+  tracer-forecast-emulator's `shapefit.dr1_likelihood` theory (`design`, `fit`) and checks the chain by exact
+  importance reweighting (`reweight`). It needs tracer-forecast-emulator 0.4.1 or later.
+- `prior.py --analysis shapefit --surrogate` samples the ShapeFit target. `fit_prior_flow.py` takes the chain's
+  analysis and fits parameter sets without `hrdrag`.
+
+### Changed
+
+- **Unconditional `PriorFlow` priors work with `analysis: shapefit`**: they used to raise `NotImplementedError`.
+  The `omega_m_domain` constraint truncates the flow on the derived Ωm, as the ShapeFit box defines it, rather
+  than as a sum of parameters.
+
 ## [0.2.4] - 2026-12-04
 
 ### Added
