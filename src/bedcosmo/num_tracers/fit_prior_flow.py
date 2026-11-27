@@ -1,4 +1,4 @@
-"""Fit and validate a PriorFlow on tempered DR1 BAO samples (``num_tracers.prior``).
+"""Fit and validate a PriorFlow on tempered DR1 samples (``num_tracers.prior``), BAO or ShapeFit.
 
 The flow is fit in the raw units of a target ``prior_args`` YAML, which may differ
 from the sampler's (``prior_args_hrdrag.yaml`` keeps hrdrag in 100 Mpc, multiplier
@@ -7,7 +7,7 @@ held out of the fit for validation:
 
 * marginals: KS statistic between flow draws and held-out samples, per parameter;
 * calibration: importance weights ``w = p_target / q_flow`` on flow draws, with
-  ``p_target = pi_box * L^(1/T)`` from ``TemperedDR1Posterior``: the KL divergence
+  ``p_target = pi_box * L^(1/T)`` from the sampler's target (``prior.tempered_target``): the KL divergence
   from flow to target, the mass with ``|log w| > 1``, and the effective sample size
   fraction (1 for a perfect flow, but set by a few far-tail draws);
 * coverage: ``log(p_target / q_flow)`` on held-out samples, against its median. A
@@ -32,13 +32,15 @@ import torch
 import yaml
 from scipy.stats import ks_2samp
 
-from bedcosmo.num_tracers.prior import TemperedDR1Posterior
+from bedcosmo.num_tracers.prior import tempered_target
 from bedcosmo.prior_flow import SPACE_NATIVE, train_prior_flow
 from bedcosmo.util import get_experiment_config_path
 
 
-def _hrdrag_scale(sampler_prior_args, target_prior_args):
-    """Factor taking the sampler's raw hrdrag to the target YAML's raw hrdrag."""
+def _hrdrag_scale(sampler_prior_args, target_prior_args, names=("hrdrag",)):
+    """Factor taking the sampler's raw hrdrag to the target YAML's raw hrdrag (1 without one)."""
+    if "hrdrag" not in names:
+        return 1.0
     multipliers = []
     for name in (sampler_prior_args, target_prior_args):
         with open(get_experiment_config_path("num_tracers", name)) as f:
@@ -49,9 +51,9 @@ def _hrdrag_scale(sampler_prior_args, target_prior_args):
 def validate(pf, target, held_out, scale, n_flow=200_000, seed=1):
     """Validation metrics of flow ``pf`` (target units) against ``target`` (sampler units)."""
     names = target.param_names
-    i_hr = names.index("hrdrag")
     to_sampler = np.ones(len(names))
-    to_sampler[i_hr] = 1.0 / scale
+    if "hrdrag" in names:
+        to_sampler[names.index("hrdrag")] = 1.0 / scale
 
     draws = pf.sample(n_flow, seed=seed) * to_sampler
     theta = torch.as_tensor(draws, dtype=torch.float64)
@@ -101,6 +103,11 @@ def plot(held_out, draws, names, out, title):
         "w0": "w_0",
         "wa": "w_a",
         "hrdrag": r"h r_d\,[\mathrm{Mpc}]",
+        "omega_cdm": r"\omega_{cdm}",
+        "omega_b": r"\omega_b",
+        "h": "h",
+        "ln10A_s": r"\ln(10^{10} A_s)",
+        "n_s": "n_s",
     }
     sets = [
         MCSamples(
@@ -164,17 +171,22 @@ def main(argv=None):
     f = np.load(path)
     samples, meta = f["samples"], json.loads(str(f["metadata"]))
     names = meta["param_names"]
-    target = TemperedDR1Posterior(
-        meta["cosmo_model"], meta["temperature"], Path(meta["prior_args_path"]).name
+    target = tempered_target(
+        meta.get("analysis", "bao"),
+        meta["cosmo_model"],
+        meta["temperature"],
+        Path(meta["prior_args_path"]).name,
+        meta.get("surrogate"),
     )
-    scale = _hrdrag_scale(Path(meta["prior_args_path"]).name, args.prior_args)
+    scale = _hrdrag_scale(Path(meta["prior_args_path"]).name, args.prior_args, names)
 
     rng = np.random.default_rng(args.seed)
     perm = rng.permutation(len(samples))
     n_held = int(args.held_out * len(samples))
     held_out, fit = samples[perm[:n_held]], samples[perm[n_held:]]
     to_target = np.ones(len(names))
-    to_target[names.index("hrdrag")] = scale
+    if "hrdrag" in names:
+        to_target[names.index("hrdrag")] = scale
 
     out = Path(args.out).expanduser() if args.out else path.with_name(path.stem + "_flow.pt")
     pf = train_prior_flow(

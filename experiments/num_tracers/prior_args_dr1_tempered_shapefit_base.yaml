@@ -1,0 +1,83 @@
+# Tempered DESI DR1 ShapeFit-alone prior for cosmo_model base (analysis: shapefit):
+#   p(theta) ∝ pi_box(theta) * L_SF(theta)^(1/T),  T = 16
+# pi_box is the box and constraints below (prior_args_shapefit.yaml's).
+# L_SF is DESI 2024 V's compressed ShapeFit-alone likelihood (Appendix A, six tracers),
+# with tracer_forecast_emulator's mean-label theory, sampled by bedcosmo.num_tracers.prior
+# (--analysis shapefit, on a surrogate checked by exact reweighting; see
+# bedcosmo.num_tracers.shapefit_prior) and fit by bedcosmo.num_tracers.fit_prior_flow.
+# At 0.1-99.9%: Omega_m 0.21-0.45 (median 0.30), omega_cdm 0.085-0.204, h 0.60-0.85;
+# ln10A_s spans most of its box (1.66-3.88): ShapeFit alone constrains f sigma_s8, not A_s.
+# omega_b and n_s stay at their Gaussian priors.
+# The flow file's meta holds T, the surrogate and its validation, the sampler diagnostics,
+# the commit and the validation metrics.
+parameters:
+  # Cold dark matter density parameter (ω_cdm = Ω_cdm * h^2)
+  omega_cdm:
+    distribution:
+      type: "uniform"
+      lower: 0.01
+      upper: 0.99
+    plot:
+      lower: 0.08
+      upper: 0.21
+    latex: "\\omega_{cdm}"
+
+  # Baryon density parameter (ω_b = Ω_b * h^2)
+  omega_b:
+    # Schoneberg 2024 BBN as DESI's DR1 full-shape chains apply it: the (omega_b, N_eff)
+    # Gaussian, mean (0.02196, 3.034), conditioned on the fixed N_eff = 3.044. The
+    # emulators were trained on N(0.02218, 0.00055); this sits 0.37 sd inside that.
+    distribution:
+      type: "gaussian"
+      loc: 0.021976
+      scale: 0.000534
+    plot:
+      lower: 0.02
+      upper: 0.0244
+    latex: "\\omega_b"
+
+  # Hubble parameter
+  h:
+    distribution:
+      type: "uniform"
+      lower: 0.2
+      upper: 1.0
+    plot:
+      lower: 0.58
+      upper: 0.86
+    latex: "h"
+
+  # Amplitude of primordial power spectrum (ln(10^10 A_s))
+  ln10A_s:
+    distribution:
+      type: "uniform"
+      lower: 1.61
+      upper: 3.91
+    plot:
+      lower: 1.61
+      upper: 3.91
+    latex: "\\ln(10^{10} A_s)"
+
+  # Spectral index
+  n_s:
+    distribution:
+      type: "gaussian"
+      loc: 0.9649
+      scale: 0.042
+    plot:
+      lower: 0.82
+      upper: 1.1
+    latex: "n_s"
+
+# Parameter constraints
+constraints:
+  # Derived Omega_m = (omega_cdm + omega_b + omega_nu) / h^2 must lie in the emulators'
+  # training domain (tracer_forecast_emulator shapefit/core.py _check_omega_m). Rejects ~58% of
+  # the raw omega_cdm x h box; rejected draws are resampled.
+  omega_m_domain:
+    affected_parameters: ["omega_cdm", "omega_b", "h"]
+    bounds:
+      lower: 0.01
+      upper: 0.99
+
+prior_flow_path: $SCRATCH/bedcosmo/num_tracers/priors/dr1_tempered_shapefit/base_T16_flow.pt
