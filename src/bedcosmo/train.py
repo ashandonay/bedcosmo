@@ -32,6 +32,7 @@ import psutil
 import gc
 from bedcosmo.profiling import get_profile_depth, profile_method
 from bedcosmo.util import *
+from bedcosmo.artifacts import save_design_array
 import json
 import yaml
 import argparse
@@ -1222,33 +1223,10 @@ class Trainer:
                     print(f"Saved design_args.yaml to artifacts: {design_args_artifact_path}")
 
     def _save_design_array(self):
-        """Save designs.npy to artifacts and update design_args.yaml with input_path."""
+        """Freeze the design pool into the run's artifacts (see ``save_design_array``)."""
         artifacts_dir = f"{self.storage_path}/mlruns/{mlflow.active_run().info.experiment_id}/{mlflow.active_run().info.run_id}/artifacts"
         print(f"Saving designs to artifacts directory.")
-
-        # Save designs.npy to artifacts
-        designs_artifact_path = f"{artifacts_dir}/designs.npy"
-        np.save(designs_artifact_path, self.experiment.designs.cpu().detach().numpy())
-        mlflow.log_artifact(designs_artifact_path)
-        
-        # Update design_args to point to the saved NPY file location
-        design_args = self.run_args.get('design_args', {})
-        if design_args is None:
-            design_args = {}
-        design_args["input_path"] = designs_artifact_path
-
-        # Update design_args.yaml in artifacts with the input_path
-        try:
-            design_args_artifact_path = f"{artifacts_dir}/design_args.yaml"
-            with open(design_args_artifact_path, 'w') as f:
-                yaml.dump(design_args, f, default_flow_style=False, sort_keys=False)
-            mlflow.log_artifact(design_args_artifact_path)
-                
-            # Verify the file was saved correctly
-            if not os.path.exists(design_args_artifact_path):
-                raise RuntimeError(f"Failed to save design_args file to artifacts: {design_args_artifact_path}")
-        except Exception as e:
-            raise RuntimeError(f"Failed to save design_args file: {e}")
+        save_design_array(artifacts_dir, self.experiment.designs, self.run_args.get('design_args'))
 
     def _fix_model_args(self, ref_run):
         """
@@ -1513,24 +1491,9 @@ if __name__ == '__main__':
             raise ValueError("--cosmo-model is required for new training runs (not needed for resume/restart)")
         cosmo_model = args.cosmo_model
 
-    # Load config from train_args.yaml based on cosmo_model
-    config_path = get_experiment_config_path(args.cosmo_exp, 'train_args.yaml')
-
-    if not config_path.exists():
-        raise FileNotFoundError(f"Configuration file not found: {config_path}")
-
-    with open(config_path, 'r') as f:
-        all_configs = yaml.safe_load(f)
-    
-    # Select configuration for the specified cosmo_model
-    if cosmo_model not in all_configs:
-        available_models = ', '.join(all_configs.keys())
-        raise ValueError(f"Model '{cosmo_model}' not found in {config_path}. Available models: {available_models}")
-    
-    run_args_dict = all_configs[cosmo_model]
-    
+    run_args_dict = load_train_config(args.cosmo_exp, cosmo_model)
     if os.environ.get('RANK', '0') == '0':
-        print(f"Loaded configuration for model '{cosmo_model}' from {config_path}")
+        print(f"Loaded configuration for model '{cosmo_model}' from train_args.yaml")
 
     # Skip keys that are already defined as parser arguments
     skip_keys = {
@@ -1538,40 +1501,7 @@ if __name__ == '__main__':
         'resume_step', 'restart_id', 'restart_step', 'restart_checkpoint',
         'restart_optimizer', 'add_steps', 'log_usage', 'profile', 'prior_flow_path'
         }
-    
-    for key, value in run_args_dict.items():
-        if key in skip_keys:
-            continue
-        if value is None:
-            parser.add_argument(f'--{key}', type=str, default=None, 
-                              help=f'Override {key} (default: None)')
-            continue
-            
-        arg_type = type(value)
-        cli_key = key.replace("_", "-")
-        if isinstance(value, bool):
-            parser.add_argument(f'--{cli_key}', action='store_true', help=f'Enable {key}')
-            # Set default explicitly for bools, action handles the logic
-            parser.set_defaults(**{key: value})
-        elif isinstance(value, (int, float, str)):
-            parser.add_argument(f'--{cli_key}', type=arg_type, default=None, help=f'Override {key} (default: {value})')
-        elif isinstance(value, list):
-            # For lists, we'll accept them as JSON strings and parse them
-            parser.add_argument(f'--{cli_key}', type=str, default=None,
-                              help=f'Override {key} as JSON string (default: {value})')
-        elif isinstance(value, dict):
-            if key == "central_params":
-                # Overrides use --central-param-<name> <value> (see parse_extra_args).
-                continue
-            parser.add_argument(
-                f'--{cli_key}',
-                type=str,
-                default=None,
-                help=f'Override {key} as JSON object (default: {value})',
-            )
-        else:
-            print(f"Warning: Argument type for key '{key}' not explicitly handled ({arg_type}). Treating as string.")
-            parser.add_argument(f'--{cli_key}', type=str, default=None, help=f'Override {key} (default: {value})')
+    add_config_args(parser, run_args_dict, skip_keys)
 
     # unknown: extension flags (e.g. --central-param-z) not registered on the parser
     args, unknown = parser.parse_known_args()

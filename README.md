@@ -64,7 +64,7 @@ Run `./submit.sh` with no arguments for the full list of job types and flags.
 #### What happens at submission
 
 - `submit.sh` reads the `cosmo_model` block of `train_args.yaml` (or `eval_args.yaml` for eval) and turns each key into a `--kebab-case` flag. CLI flags replace the YAML values. The resulting argv is fixed when you submit.
-- For train jobs, `scripts/create_run.py` runs before submission. It pre-creates the MLflow run, tags it `queued`, and copies the referenced prior/design YAMLs and data files (emulator checkpoints, SED KDE, prior flow) into the run's artifacts. The job attaches to that run with `--attach-run-id`. Edits to those files while the job waits in the queue therefore don't affect it.
+- For train and nmc jobs, `scripts/create_run.py` runs before submission. It pre-creates the MLflow run, tags it `queued`, and copies the referenced prior/design YAMLs and data files (emulator checkpoints, SED KDE, prior flow) into the run's artifacts. The job attaches to that run with `--attach-run-id`. Edits to those files while the job waits in the queue therefore don't affect it.
 - Restart jobs also get their new run pre-created, without a snapshot (the job copies config from the source run). So every job knows its MLflow run at submission, which is where its log goes (see [Job logs](#job-logs)).
 - The snapshot covers config and data only, **not code**. Jobs import `bedcosmo` from disk when the process starts, so editing `src/` while a job is queued or running changes what that job runs.
 
@@ -105,7 +105,7 @@ For SLURM, the eval job is submitted as a dependent job (`afterany`) and checks 
 
 ### Job logs
 
-Each job's full stdout/stderr goes into the run it belongs to: `<run>/artifacts/logs/{jobname}_{slurm_jobid}.log` (local: `{jobname}_{timestamp}.log`), where `jobname` is `train`, `resume`, `restart`, `debug`, `eval` or `grid`. A standalone grid job has no run, so its log goes into `<grid output dir>/logs/`.
+Each job's full stdout/stderr goes into the run it belongs to: `<run>/artifacts/logs/{jobname}_{slurm_jobid}.log` (local: `{jobname}_{timestamp}.log`), where `jobname` is `train`, `resume`, `restart`, `debug`, `eval`, `grid` or `nmc`. A standalone grid job has no run, so its log goes into `<grid output dir>/logs/`.
 
 `$SCRATCH/bedcosmo/{cosmo_exp}/jobs.log` is an append-only record of every job for that experiment. Each job gets timestamped entries:
 
@@ -342,6 +342,29 @@ Use `--restart-checkpoint` to specify an exact checkpoint file:
 ```bash
 ./submit.sh restart num_tracers <run_id> --restart-checkpoint /path/to/checkpoint.pt
 ```
+
+## Nested Monte Carlo EIG (no flow)
+
+For a Gaussian likelihood, `bedcosmo.nmc` computes each design's EIG directly by nested Monte Carlo, with no flow to train. It is an alternative to a train + eval pair: it reads the same `train_args.yaml` block, takes the same overrides, pre-creates and snapshots its MLflow run the same way, and writes an `eig_data_*.json` (in bits, under `step_0`) that the comparison plots read like a flow eval's.
+
+```bash
+./submit.sh nmc num_tracers base_omegak_w_wa --emulator-covariance fiducial \
+    --design-input-path $SCRATCH/bedcosmo/num_tracers/designs/<pool>
+./submit.sh nmc num_tracers base_omegak_w_wa --debug --local --n-inner 100000
+```
+
+How it works: `p(y | d)` is averaged over `--n-inner` prior draws, shared by every design, for each of `--n-outer` simulated observations (also shared, so differences between designs carry little noise). Two estimators come from the same draws and bracket the true EIG in expectation: PCE (lower; the inner average includes the draw that generated `y`) and NMC (upper; it does not). `eigs_avg` is their midpoint, `eigs_lower`/`eigs_upper` the bounds, and `eigs_std` the outer-sample standard error. When the bracket (`max_bracket_width` in the job log and MLflow metrics) is not small next to the differences between designs, raise `--n-inner`. `nmc_samples_*.npz` holds the per-outer-sample terms for paired comparisons between designs.
+
+The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`, which `pyro_model` also samples from. Its output shapes say what depends on what: a covariance without theta axes (num_tracers `emulator_covariance: fiducial`, or scaling mode) is factored once per design and the inner sum is a matrix product, so a design takes ~20 s on CPU at `--n-outer 2000 --n-inner 1000000`. A covariance that follows theta (`emulator_covariance: cosmology`) needs a Cholesky factor per (draw, design) pair and costs far more; use a GPU and fewer inner draws, checking the bracket. Inner prior draws are always fresh: the prior-flow cache used in training is bypassed.
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--n-outer` | Simulated observations per design | 2000 |
+| `--n-inner` | Inner prior draws for `p(y \| d)` | 1000000 |
+| `--chunk-size` | Inner draws per prior call and likelihood evaluation; divides `--n-inner` | 10000 |
+| `--exclude-nominal` | Leave the nominal design out of the pool, as in eval | off |
+
+Only num_tracers implements `likelihood` so far. NMC needs the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow.
 
 ## Grid EIG Calculation
 

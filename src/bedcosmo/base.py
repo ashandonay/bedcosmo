@@ -1151,6 +1151,15 @@ class BaseExperiment(ABC):
     # Likelihood Methods
     # =========================================================================
 
+    def likelihood(self, parameters, designs):
+        """Gaussian likelihood ``(mean, covariance)`` of the data, for ``bedcosmo.nmc``.
+
+        ``parameters`` holds ``sample_parameters``-shaped tensors (batch + (1,)) that broadcast
+        against ``designs`` (batch + (n_design_dims,)). Each output keeps only the batch axes it
+        depends on. Subclasses with a Gaussian likelihood override this.
+        """
+        raise NotImplementedError(f"likelihood not implemented for {self._name}")
+
     @profile_method
     def unnorm_lfunc(self, params, features, designs):
         """

@@ -14,6 +14,7 @@ from bedcosmo.artifacts import (
     make_posterior_samples_path,
     observations_to_numpy,
     read_posterior_samples_meta,
+    save_design_array,
     save_posterior_samples,
 )
 
@@ -254,3 +255,16 @@ def test_resolve_eig_step_latest_at_or_below_and_raises():
         resolve_eig_step(eig_data, 50)
     with pytest.raises(ValueError, match="No step_"):
         resolve_eig_step({"input_designs": []}, None)
+
+
+def test_save_design_array_points_design_args_at_the_frozen_pool(tmp_path):
+    import torch
+    import yaml
+
+    designs = torch.tensor([[0.1, 0.9], [0.4, 0.6]], dtype=torch.float64)
+    design_args = {"input_type": "variable", "input_path": "/somewhere/else.npy"}
+    path = save_design_array(tmp_path, designs, design_args)
+    np.testing.assert_array_equal(np.load(path), designs.numpy())
+    saved = yaml.safe_load((tmp_path / "design_args.yaml").read_text())
+    assert saved == {"input_type": "variable", "input_path": path}
+    assert design_args["input_path"] == "/somewhere/else.npy"

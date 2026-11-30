@@ -1802,6 +1802,62 @@ def _coerce_train_arg_override(key, value, yaml_default):
     return value
 
 
+def load_train_config(cosmo_exp, cosmo_model):
+    """The ``cosmo_model`` block of ``experiments/<cosmo_exp>/train_args.yaml``."""
+    config_path = get_experiment_config_path(cosmo_exp, 'train_args.yaml')
+    if not config_path.exists():
+        raise FileNotFoundError(f"Configuration file not found: {config_path}")
+    with open(config_path, 'r') as f:
+        all_configs = yaml.safe_load(f)
+    if cosmo_model not in all_configs:
+        available_models = ', '.join(all_configs.keys())
+        raise ValueError(f"Model '{cosmo_model}' not found in {config_path}. Available models: {available_models}")
+    return all_configs[cosmo_model]
+
+
+def add_config_args(parser, config, skip_keys):
+    """Register a ``--kebab-case`` override flag on ``parser`` for each key of a train_args block.
+
+    Keys in ``skip_keys`` (already registered by the caller) are left alone. Booleans become
+    store_true flags defaulting to the YAML value; lists and dicts are taken as JSON strings, and
+    every other override defaults to None so :func:`finalize_train_run_args` can tell an unset
+    flag from an override.
+    """
+    for key, value in config.items():
+        if key in skip_keys:
+            continue
+        if value is None:
+            parser.add_argument(f'--{key}', type=str, default=None,
+                              help=f'Override {key} (default: None)')
+            continue
+
+        arg_type = type(value)
+        cli_key = key.replace("_", "-")
+        if isinstance(value, bool):
+            parser.add_argument(f'--{cli_key}', action='store_true', help=f'Enable {key}')
+            # Set default explicitly for bools, action handles the logic
+            parser.set_defaults(**{key: value})
+        elif isinstance(value, (int, float, str)):
+            parser.add_argument(f'--{cli_key}', type=arg_type, default=None, help=f'Override {key} (default: {value})')
+        elif isinstance(value, list):
+            # For lists, we'll accept them as JSON strings and parse them
+            parser.add_argument(f'--{cli_key}', type=str, default=None,
+                              help=f'Override {key} as JSON string (default: {value})')
+        elif isinstance(value, dict):
+            if key == "central_params":
+                # Overrides use --central-param-<name> <value> (see parse_extra_args).
+                continue
+            parser.add_argument(
+                f'--{cli_key}',
+                type=str,
+                default=None,
+                help=f'Override {key} as JSON object (default: {value})',
+            )
+        else:
+            print(f"Warning: Argument type for key '{key}' not explicitly handled ({arg_type}). Treating as string.")
+            parser.add_argument(f'--{cli_key}', type=str, default=None, help=f'Override {key} (default: {value})')
+
+
 def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
     """
     Merge argparse output, train_args.yaml defaults, and extension CLI flags.
