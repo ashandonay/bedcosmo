@@ -306,16 +306,12 @@ def init_nf(
     """
     with temporary_seed(seed):
         flow_type = run_args.get("flow_type")
-        if flow_type == "PatternNSF":
+        if flow_type == "MaskNSF":
             from bedcosmo.num_visits.empirical.pattern_posterior import PatternPosterior
 
-            if run_args.get("transform_input", False):
-                raise ValueError(
-                    "PatternNSF handles Gaussianization internally; set transform_input=False"
-                )
             spec = run_args["pattern_prior_spec"]
             if input_dim != len(spec["patterns"][0]) + 2:
-                raise ValueError("PatternNSF must infer the complete physical coefficient row")
+                raise ValueError("MaskNSF must infer the complete physical coefficient row")
             return PatternPosterior(
                 spec,
                 context_dim,
@@ -505,7 +501,7 @@ def build_nf_init_config_from_run_args(run_args: dict) -> dict:
     for k in ("mnn_signal", "mnn_hidden_size", "mnn_n_layers"):
         if cfg[k] is not None:
             cfg[k] = int(cfg[k])
-    if cfg["flow_type"] == "PatternNSF":
+    if cfg["flow_type"] == "MaskNSF":
         cfg["pattern_prior_spec"] = run_args["pattern_prior_spec"]
     return cfg
 

@@ -258,11 +258,12 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         # by simulation).
         self._init_target_params(target_params)
         if self.prior_args.get("density_type") == "joint_pattern_flow":
-            if self.transform_input or self.n_targets != len(self.cosmo_params):
+            if self.n_targets != len(self.cosmo_params):
                 raise ValueError(
-                    "joint_pattern_flow requires all target parameters and transform_input=False; the posterior Gaussianizes each face internally"
+                    "joint_pattern_flow requires all target parameters"
                 )
 
+        self.internal_prior_transform = self.prior_args.get("density_type") == "joint_pattern_flow"
         self._init_param_bijector(
             bijector_state=bijector_state,
             cdf_bins=cdf_bins,
@@ -472,6 +473,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         always_build=False,
     ):
         """Load the NF bijector from the KDE artifact for empirical runs."""
+        if self.internal_prior_transform:
+            return
         if getattr(self, "cosmo_model", None) == "empirical" and getattr(
             self, "transform_input", False
         ):

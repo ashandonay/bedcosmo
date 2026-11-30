@@ -149,7 +149,7 @@ class Evaluator:
         # the one the flow was trained against. Without transform_input there
         # is no bijector to seed, so we skip the checkpoint peek entirely.
         eval_checkpoint = None
-        if self.run_args.get("transform_input", False):
+        if self.run_args.get("transform_input", False) and self.run_args.get("flow_type") != "MaskNSF":
             checkpoint_dir = f"{self.save_path}/checkpoints"
             eval_checkpoint, _ = get_checkpoint(
                 'last', checkpoint_dir, self.device, self.global_rank,
@@ -900,7 +900,7 @@ class Evaluator:
                 for presentation; pass False in estimator paths and drop invalid
                 rows via :meth:`_marginal_knn_coords_and_mask`.
         """
-        if getattr(self.experiment, "transform_input", False) and self.nf_transform_output:
+        if getattr(self.experiment, "transform_input", False) and not getattr(self.experiment, "internal_prior_transform", False) and self.nf_transform_output:
             samples = self.experiment.params_from_unconstrained(samples)
             if sanitize:
                 samples = self.experiment._sanitize_physical_samples(samples)

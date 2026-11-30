@@ -26,7 +26,7 @@ their names to the package.
 KDE, flow, simplex, template-loading, and runtime code remains shared here.
 Direct-DESI matrices now contain measured pixels only. Training redshift cuts
 (`desi.build_matrix --z-min/--z-max`) are independent of the target prior range
-(`desi.build_source --prior-z-min/--prior-z-max`). NMF learns on sufficiently
+(`desi.build_source --z-min/--z-max`). NMF learns on sufficiently
 measured wavelength support; only finished templates are extrapolated to LSST
 coverage. See the [DESI build guide](desi/README.md) for commands and provenance.
 When template edges are extended, DESI builds also save `template_extrapolation.png`
@@ -63,29 +63,44 @@ python -m bedcosmo.num_visits.empirical.build_prior \
 The KDE writes `sed_prior_kde_native.joblib` beside the coefficient table.
 The spline writes `joint_prior_flow.pt` there and keeps its fit split, diagnostics,
 and template snapshot under `joint_prior/`. Both use the same source build;
+the direct spline uses the source's recorded redshift bounds, which also define
+the template extrapolation range. Endpoint observations are moved inward by a
+small recorded numerical tolerance for the bounded logit transform.
+physical-space triangles and Gaussianized DESI, KDE and spline-sample triangles
+are saved in `joint_prior/`. Gaussian triangles for each active-template count
+are under `joint_prior/gaussianized_by_active_count/`; the root-level Gaussian
+triangles show the most populous training group. Atoms have no continuous
+Gaussian coordinates and are omitted.
 the direct DESI KDE and spline read its recorded redshift and quality selection.
 For an EAZY coefficient build, use `--source eazy --method kde`. The direct-fit
 spline currently requires a DESI-learned source.
 
 The completed directory contains a BED config: `prior_args.yaml` for KDE and
 `prior_args_spline.yaml` for the direct spline. Pass its absolute path with
-`--prior-args-path`. The spline posterior requires `--flow-type PatternNSF
---transform-input false`:
+`--prior-args-path`. The spline posterior requires `--flow-type MaskNSF
+--transform-input true`:
 
 ```bash
 ./submit.sh train num_visits empirical \
   --prior-args-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/prior_args_spline.yaml" \
-  --flow-type PatternNSF --transform-input false
+  --flow-type MaskNSF --transform-input true
 ```
 
 
-**Compare the alternative joint-pattern prior with ILR:** the new method models
-observed template activation patterns and smooths coefficients, scale and redshift
-together. Run the [coefficient-first comparison](#coefficient-first-validation-and-production-verification)
-with one command to get held-out fidelity metrics, fit-plus-sampling timings,
-and a Markdown summary. The comparison is offline; a pattern-preserving NF prior is available as an
-experimental next stage. Full-parameter BED training and joint EIG are available
-through the separate `joint_pattern_flow` / `PatternNSF` backend described below.
+### Prior methods
+
+The standard empirical prior uses an ILR transform for template fractions and
+fits a KDE or normalizing flow in the resulting fixed-dimensional coordinates.
+Exact zero fractions are smoothed before the ILR transform. This remains the
+optional `flow` backend.
+
+The joint-pattern method keeps exact zero fractions. It samples the observed
+activation mask, then models the active fractions, log amplitude and redshift
+jointly within that simplex face. It supports either a reflected joint KDE or
+a conditional spline flow (`joint_pattern_flow`). The spline flow preserves
+exact inactive zeros and singleton patterns; `MaskNSF` is its full-parameter
+posterior backend. The two methods share the fitted DESI/EAZY source and
+templates, but use different density representations and posterior models.
 
 **Production parameterization:** isometric log-ratios (ILR) — the centered
 log-ratios \(f_k^{\mathrm{clr}} = \log a_k -
@@ -551,7 +566,7 @@ a, log_s, z = samples_to_coeffs(x, n, parameterization="ilr")
 
 ## Step 3: Prior normalizing flow (`train_sed_prior_flow.py`)
 
-The checked-in configuration uses `density_type: flow`: the empirical prior
+The optional ILR configuration uses `density_type: flow`: the empirical prior
 pool is drawn from a trained zuko NSF rather than directly from the KDE. Train
 both spaces from the same native KDE artifact and save them beside it:
 
@@ -559,10 +574,10 @@ both spaces from the same native KDE artifact and save them beside it:
   prior-pool samples and scores the prior when `transform_input: false`.
 - **`gaussianized`** models those same rows after the production joint
   Gaussianizer, `y = T(x)`. It supplies the prior density used by BED when
-  `transform_input: true`, which is the current empirical training default.
+  `transform_input: true`, when that ILR configuration enables input transformation.
 
 The gaussianized KDE joblib is only an offline diagnostic; it is not the
-gaussianized prior flow. With the current default (`density_type: flow` and
+gaussianized prior flow. With the ILR configuration (`density_type: flow` and
 `transform_input: true`), both `.pt` files are required: native for sampling,
 gaussianized for density scoring. Entropy is the Monte Carlo expectation
 `H = -E[log p_flow]`; the flow supplies a directly evaluable log density rather
@@ -1087,25 +1102,19 @@ patterns as explicit point masses. It uses stick-breaking and bounded auxiliary
 logits for the NF coordinates, without CLR/ILR or empirical gaussianization.
 Networks are shared by active-template count and conditioned on the full mask.
 
-See [the detailed methods comparison](../../../../experiments/num_visits/empirical_prior_methods.md)
-for the complete old/new pipelines, an explicit stick-breaking example, density
-Jacobians, training and validation commands, defaults, output artifacts, and
-posterior representation. The NF prior can be saved, sampled and scored
-independently, or used by `NumVisits` with `density_type: joint_pattern_flow`
-and `flow_type: PatternNSF`. The ordinary `flow` backend continues to use ILR.
-The same saved NF provides `gaussianize(rows)` and
-`degaussianize(pattern_ids, gaussian_groups)` without retraining. These map
-continuous faces to/from Gaussian base coordinates while retaining discrete
-patterns and singleton atoms. Validation also writes Gaussian Q–Q plots,
-moment/KS/covariance diagnostics, inverse errors and Jacobian checks; see the
-methods comparison for the representation and its limits.
+The NF prior can be saved, sampled and scored independently, or used by
+`NumVisits` with `density_type: joint_pattern_flow` and `flow_type: MaskNSF`.
+The ordinary `flow` backend continues to use ILR. The same saved NF provides
+`gaussianize(rows)` and `degaussianize(pattern_ids, gaussian_groups)` without
+retraining. Validation writes Gaussian Q–Q plots, moment/KS/covariance
+diagnostics, inverse errors and Jacobian checks.
 
 For full-parameter training with the complete scratch build:
 
 ```bash
 ./submit.sh train num_visits empirical \
   --prior-args-path prior_args_joint.yaml \
-  --flow-type PatternNSF --transform-input false \
+  --flow-type MaskNSF --transform-input true \
   --total-steps 88000 --n-particles-per-device 25
 ```
 
@@ -1148,7 +1157,7 @@ Any `prior_args.yaml` field can be overridden with `--prior-<field>` (dashes for
 underscores). Reserved top-level flags: `--prior-args-path`, `--prior-flow-path`.
 Fields that already start with `prior_` accept a short form (`--prior-pool-size` →
 `prior_pool_size`).
-With `density_type: flow` (the configured default), the trained flows are
+With the ILR `density_type: flow` configuration, the trained flows are
 snapshotted into the run's `artifacts/empirical/` alongside the KDE. The native
 flow drives the prior pool; the density is scored by the native flow without
 input transformation or by the gaussianized flow with `transform_input: true`.

@@ -1,4 +1,4 @@
-# Pattern-preserving NF prior; use flow_type=PatternNSF and transform_input=false.
+# Pattern-preserving NF prior; use flow_type=MaskNSF and transform_input=true.
 template_source: null
 density_type: joint_pattern_flow
 prior_dir: /home/ashandonay/scratch/bedcosmo/num_visits/empirical_prior/desi8
