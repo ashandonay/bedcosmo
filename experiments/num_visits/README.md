@@ -116,6 +116,7 @@ Each parameter entry contains:
 - **`prior_args_gamma.yaml`** -- `z ~ Gamma(shape=3.0, z_0=0.3)`, a more realistic galaxy redshift distribution.
 - **`prior_args_bbt.yaml`** -- the gamma `z` prior plus a broad `T ~ Uniform(4000, 10000)` K (for `bbt`). Band normalization lets `T` span a wide color range without cool sources dropping out of the LSST bands.
 - **`prior_args_bbtm.yaml`** -- the gamma `z` prior plus `T ~ Uniform(4000, 10000)` K and `M_ref ~ Uniform(-22, -20)` (for `bbtm`). `M_ref` is the rest-frame AB absolute magnitude at `ref_wavelength`; under `norm_mode: monochromatic` the SED amplitude is pinned to it, so brightness (`M_ref`) and color (`T`) are decoupled and cooling does not dim the source in-band. The range straddles a bright super-L* galaxy (-22) and a fainter one (-20); `M* ~ -21` for the local luminosity function.
+- **`prior_args_joint.yaml`** -- the default joint-pattern spline prior over physical fractions, log amplitude and redshift, used with `MaskNSF` and `transform_input: true`.
 - **`prior_args_empirical.yaml`** -- the empirical SED prior over ILR features (`f1..f_{K-1}`, `log_c_scale`, `z`). Select an EAZY bank with `template_source: {eazy12, eazy6}` or a direct-DESI build by its directory name (for example `desi4`, `desi6`, or `desi8`); direct-DESI metadata is loaded from that build's `prior_args.yaml`. EAZY also supports optional `reduced_templates: "t7,t10"` (default `null` = full bank). `density_type` selects `{kde, flow}` and **defaults to `flow`**. See the [Cosmology Models](#cosmology-models-modelsyaml) section (`empirical`) for details.
 
 ## Likelihood Model
@@ -254,25 +255,25 @@ are fit to the DESI/EAZY template weights by `src/bedcosmo/num_visits/empirical/
 
 Either way, training draws from a GPU-resident pool of prior samples (drawn from the flow, or KDE samples) and integrates the template SEDs on the GPU. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
 
-### Joint-pattern empirical alternative
+### Joint-pattern empirical default
 
-`prior_args_joint.yaml` selects the full-redshift joint-pattern NF build using
+`prior_args_joint.yaml` selects the DESI8 joint-pattern NF build using
 `density_type: joint_pattern_flow`. Its public parameters are the physical
 fractions `a1..a8`, `log_c_scale`, and `z`; exact inactive zeros and singleton
-atoms are preserved. This backend requires `flow_type: PatternNSF`, all target
-parameters, and `transform_input: false`:
+atoms are preserved. This backend requires `flow_type: MaskNSF`, all target
+parameters, and uses `transform_input: true`:
 
 ```bash
 ./submit.sh train num_visits empirical \
   --prior-args-path prior_args_joint.yaml \
-  --flow-type PatternNSF --transform-input false \
+  --flow-type MaskNSF --transform-input true \
   --total-steps 88000 --n-particles-per-device 25
 ```
 
 The posterior learns a categorical activation-pattern distribution conditioned
 on photometry and visits, plus conditional spline flows within each continuous
 face. Those flows use the saved prior's Gaussian coordinates internally; the
-external `transform_input` switch stays off to avoid applying an ILR transform.
+`transform_input` selects the saved prior transform, which the posterior applies internally.
 Singleton-pattern posterior probabilities are categorical masses at their exact
 saved points. Prior and posterior physical scores use the same pattern/face/atom
 measure and Jacobians for joint EIG. Both frozen prior and learned posterior
@@ -360,7 +361,7 @@ python -m bedcosmo.num_visits.empirical.build_prior --source desi --method splin
 
 ./submit.sh train num_visits empirical --local --gpus 1 --debug \
   --prior-args-path prior_args_joint.yaml --prior-prior-dir "$SOURCE" \
-  --flow-type PatternNSF --transform-input false \
+  --flow-type MaskNSF --transform-input true \
   --total-steps 20 --n-particles-per-device 25
 ```
 

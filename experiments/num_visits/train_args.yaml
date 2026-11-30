@@ -130,10 +130,10 @@ empirical:
   mlflow_exp: empirical
   pyro_seed: 1
   nf_seed: 1
-  prior_args_path: prior_args_empirical.yaml
+  prior_args_path: prior_args_joint.yaml
   # Prefer --prior-<field> CLI overrides (e.g. --prior-template-source eazy6,
   # --prior-reduced-templates t7,t10) rather than top-level train_args keys.
-  flow_type: NAF
+  flow_type: MaskNSF
   transform_input: true
   input_transform_type: joint
   # Which cosmo_params the guide infers. [] = all (joint). A strict subset (e.g.

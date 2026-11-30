@@ -102,7 +102,7 @@ def test_same_reference_measure_and_jacobian_as_prior(prior):
 def test_all_branches_receive_gradients_and_checkpoint_rebuild(prior):
     spec = pattern_prior_spec(prior)
     args = {
-        "flow_type": "PatternNSF",
+        "flow_type": "MaskNSF",
         "pattern_prior_spec": spec,
         "transform_input": False,
         "cond_hidden_size": 8,
@@ -126,8 +126,9 @@ def test_all_branches_receive_gradients_and_checkpoint_rebuild(prior):
     restored.load_state_dict(posterior.state_dict())
     torch.testing.assert_close(restored(context).log_prob(rows), scores)
     assert restored(context).sample((3,)).shape == (3, 10, 5)
-    with pytest.raises(ValueError, match="internally"):
-        init_nf({**args, "transform_input": True}, 5, 12, device="cpu")
+    transformed = init_nf({**args, "transform_input": True}, 5, 12, device="cpu")
+    transformed.load_state_dict(posterior.state_dict())
+    torch.testing.assert_close(transformed(context).log_prob(rows), scores)
 
 
 def test_joint_prior_pool_snapshot_and_frozen_source_resolution(prior, tmp_path):
@@ -236,3 +237,17 @@ def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path):
     assert evaluator._normalize_marginal_subsets(None) == []
     with pytest.raises(ValueError, match="k-NN"):
         evaluator._normalize_marginal_subsets([["z"]])
+
+
+def test_pattern_loss_uses_saved_transform_once(prior):
+    from bedcosmo.pyro_oed_src import nf_loss
+
+    posterior = PatternPosterior(
+        pattern_prior_spec(prior), 12, hidden=8, layers=1, transforms=1, bins=4, prior=prior
+    )
+    rows = torch.tensor(prior.sample(12, seed=31), dtype=torch.float64).reshape(6, 2, 5)
+    context = torch.zeros(6, 2, 12, dtype=torch.float64)
+    experiment = SimpleNamespace(transform_input=True, internal_prior_transform=True)
+    _, _, losses = nf_loss(rows, context, posterior, experiment)
+    expected = -posterior(context.reshape(-1, 12)).log_prob(rows.reshape(-1, 5))
+    torch.testing.assert_close(losses.reshape(-1), expected)

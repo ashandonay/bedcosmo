@@ -799,7 +799,7 @@ class BaseExperiment(ABC):
             guide_indices = list(range(len(self.cosmo_params)))
 
         # Transform if needed (skipped for focused runs, which use transform_input=False)
-        if getattr(self, "transform_input", False) and transform_output:
+        if getattr(self, "transform_input", False) and not getattr(self, "internal_prior_transform", False) and transform_output:
             param_samples = self.params_from_unconstrained(param_samples)
             param_samples = self._sanitize_physical_samples(param_samples)
 
@@ -990,7 +990,7 @@ class BaseExperiment(ABC):
             param_samples = guide(expanded_context).sample(())
 
         # Apply transformations if needed
-        if getattr(self, "transform_input", False) and transform_output:
+        if getattr(self, "transform_input", False) and not getattr(self, "internal_prior_transform", False) and transform_output:
             param_samples = self.params_from_unconstrained(param_samples)
 
         self.apply_multipliers(param_samples)

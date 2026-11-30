@@ -101,13 +101,13 @@ class Trainer:
         if self.cosmo_exp == "num_visits" and self.experiment.prior_args.get("density_type") == "joint_pattern_flow":
             from bedcosmo.num_visits.empirical.pattern_posterior import pattern_prior_spec
 
-            if self.run_args["flow_type"] != "PatternNSF":
-                raise ValueError("joint_pattern_flow requires flow_type=PatternNSF")
+            if self.run_args["flow_type"] != "MaskNSF":
+                raise ValueError("joint_pattern_flow requires flow_type=MaskNSF")
             prior = self.experiment.sed_prior.native_flow
             self.run_args["pattern_prior_spec"] = pattern_prior_spec(prior)
             nf_kwargs["pattern_prior"] = prior
-        elif self.run_args["flow_type"] == "PatternNSF":
-            raise ValueError("PatternNSF requires a num_visits joint_pattern_flow prior")
+        elif self.run_args["flow_type"] == "MaskNSF":
+            raise ValueError("MaskNSF requires a num_visits joint_pattern_flow prior")
         self.posterior_flow = init_nf(
             self.run_args,
             n_targets,
@@ -120,7 +120,7 @@ class Trainer:
             if not self.run_args.get("resume_id", None) and not self.run_args.get("restart_id", None):
                 self._save_design_array()
 
-            if getattr(self.experiment, "transform_input", False) and not self.run_args.get("resume_id"):
+            if getattr(self.experiment, "transform_input", False) and not getattr(self.experiment, "internal_prior_transform", False) and not self.run_args.get("resume_id"):
                 self._check_input_transform()
 
             print("MLFlow Run Info:", self.run_obj.info.experiment_id + "/" + self.run_obj.info.run_id)
