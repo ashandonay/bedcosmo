@@ -310,6 +310,25 @@ also include `(1 + z)`. NumVisits should use `flux_unit_scale: 1.0e-17` to apply
 the DESI coadd FLUX unit conversion.
 
 The source build also writes an explicit KDE-backed `prior_args.yaml`.
+
+### Visualize empirical template activations
+
+To inspect the exact activation-mask frequencies before KDE or flow smoothing,
+run:
+
+```bash
+python -m bedcosmo.num_visits.empirical.desi.plot_mask_distribution \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/<build>/joint_prior/joint_kde_fit.npz" \
+  --output-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/<build>/mask_distribution"
+```
+
+The fit archive must contain `training_rows`, with coefficient fractions in the
+first columns and log amplitude and redshift in the final two. A coefficient is
+active when its fitted fraction is strictly positive. The command plots the
+most common masks, the number of active templates, each template's activation
+rate, pairwise co-activation rates, and exports all observed masks and their
+empirical probabilities to `mask_probabilities.csv`.
+
 It contains the resolved prior/template directories, seven ILR shape parameters
 for K=8, `log_c_scale`, `z`, and `flux_unit_scale: 1.0e-17`. This is useful for
 custom output paths and immediate KDE tests. The standard DESI8 runtime instead
@@ -386,6 +405,7 @@ selected training population; that matrix must also be measured-only.
 | [evaluate_factorization_methods.py](evaluate_factorization_methods.py) | Factorization, validation and test metrics |
 | [build_source.py](build_source.py) | Production NMF/prior build, export normalization and `estimate_template_ivar` |
 | [extrapolation.py](extrapolation.py) | Edge fits, finished-template extensions and response-holdout diagnostics |
+| [plot_mask_distribution.py](plot_mask_distribution.py) | Exact empirical activation-mask frequencies and co-activation plots |
 | [../diagnostics_plots.py](../diagnostics_plots.py) | Measured contributor coverage and coefficient-weighted template redshifts |
 
 The production build saves these arrays in `desi_basis.npz`:
