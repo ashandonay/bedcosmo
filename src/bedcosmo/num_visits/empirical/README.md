@@ -11,6 +11,12 @@ Each source produces the same runtime interface: an ILR coefficient prior, an
 overall flux scale, redshift, a spectral-template bank, and optional prior
 normalizing flows consumed by `NumVisits` (`cosmo_model: empirical`).
 
+A direct joint-pattern spline can be built into `<source>/joint_prior/`. The
+completed `joint_prior_flow.pt` is also saved in `<source>/` beside
+`sed_prior_kde_native.joblib`. Its matching template bank and build diagnostics
+stay under `joint_prior/`. Set `density_type: joint_pattern_flow` to use the
+spline or `density_type: kde` to use the ILR KDE from the same source path.
+
 Source-specific build tools are organized under [`eazy/`](eazy/) for EAZY
 template fits and [`desi/`](desi/) for bases learned directly from DESI spectra.
 Runtime selection discovers direct-DESI builds from their
@@ -20,12 +26,81 @@ their names to the package.
 KDE, flow, simplex, template-loading, and runtime code remains shared here.
 Direct-DESI matrices now contain measured pixels only. Training redshift cuts
 (`desi.build_matrix --z-min/--z-max`) are independent of the target prior range
-(`desi.build_prior --prior-z-min/--prior-z-max`). NMF learns on sufficiently
+(`desi.build_source --z-min/--z-max`). NMF learns on sufficiently
 measured wavelength support; only finished templates are extrapolated to LSST
 coverage. See the [DESI build guide](desi/README.md) for commands and provenance.
 When template edges are extended, DESI builds also save `template_extrapolation.png`
-and `.pdf` with edge close-ups and uncertainty bands, including with `--skip-kde`.
+and `.pdf` with edge close-ups and uncertainty bands.
 
+The shared builder is the one-command entry point for a BED prior:
+
+```bash
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --rank 8 --method spline
+python -m bedcosmo.num_visits.empirical.build_prior --source eazy --template-source eazy12 --method kde
+```
+
+For DESI, a missing measured training matrix is built from all eligible spectra,
+then a missing coefficient source is fitted. For EAZY, a missing source downloads
+the template bank and fits coefficients directly to DESI spectra. Existing
+matrix and source inputs are reused. The selected density is then fitted under
+`$SCRATCH/bedcosmo/num_visits/empirical_prior/<variant>/`.
+`--prior-dir` selects where the source, density and BED config are saved, for
+either source family. `--matrix-dir` selects where a new direct-DESI training
+matrix and its manifests are saved; `--training-matrix` instead selects an
+existing matrix. `--desi-dir` selects the local DESI coadd/Redrock tree when
+the source needs raw spectra. `--max-spectra` controls creation of a missing
+matrix, and `--n-max` bounds EAZY spectra per patch. If a source is already
+complete, source-building options are rejected rather than silently ignored.
+Use source-specific `build_source` commands for manual stage reruns.
+
+```bash
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source desi --rank 6 --method kde \
+  --desi-dir /data/desi --matrix-dir /data/bedcosmo/desi-matrix \
+  --prior-dir /data/bedcosmo/desi6
+```
+
+The KDE writes `sed_prior_kde_native.joblib` beside the coefficient table.
+The spline writes `joint_prior_flow.pt` there and keeps its fit split, diagnostics,
+and template snapshot under `joint_prior/`. Both use the same source build;
+the direct spline uses the source's recorded redshift bounds, which also define
+the template extrapolation range. Endpoint observations are moved inward by a
+small recorded numerical tolerance for the bounded logit transform.
+physical-space triangles and Gaussianized DESI, KDE and spline-sample triangles
+are saved in `joint_prior/`. Gaussian triangles for each active-template count
+are under `joint_prior/gaussianized_by_active_count/`; the root-level Gaussian
+triangles show the most populous training group. Atoms have no continuous
+Gaussian coordinates and are omitted.
+the direct DESI KDE and spline read its recorded redshift and quality selection.
+For an EAZY coefficient build, use `--source eazy --method kde`. The direct-fit
+spline currently requires a DESI-learned source.
+
+The completed directory contains a BED config: `prior_args.yaml` for KDE and
+`prior_args_spline.yaml` for the direct spline. Pass its absolute path with
+`--prior-args-path`. The spline posterior requires `--flow-type MaskNSF
+--transform-input true`:
+
+```bash
+./submit.sh train num_visits empirical \
+  --prior-args-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/prior_args_spline.yaml" \
+  --flow-type MaskNSF --transform-input true
+```
+
+
+### Prior methods
+
+The standard empirical prior uses an ILR transform for template fractions and
+fits a KDE or normalizing flow in the resulting fixed-dimensional coordinates.
+Exact zero fractions are smoothed before the ILR transform. This remains the
+optional `flow` backend.
+
+The joint-pattern method keeps exact zero fractions. It samples the observed
+activation mask, then models the active fractions, log amplitude and redshift
+jointly within that simplex face. It supports either a reflected joint KDE or
+a conditional spline flow (`joint_pattern_flow`). The spline flow preserves
+exact inactive zeros and singleton patterns; `MaskNSF` is its full-parameter
+posterior backend. The two methods share the fitted DESI/EAZY source and
+templates, but use different density representations and posterior models.
 
 **Production parameterization:** isometric log-ratios (ILR) — the centered
 log-ratios \(f_k^{\mathrm{clr}} = \log a_k -
@@ -49,10 +124,12 @@ constraint. CLR remains the internal intermediate (`ilr = clr·V`,
 
 ### Build the source data and KDE
 
-For an EAZY12 prior:
+For an EAZY12 prior, one command runs both stages:
 
 ```bash
-python -m bedcosmo.num_visits.empirical.eazy.build_prior
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --method kde \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12"
 ```
 
 Default `--build-name empirical_prior/eazy12` writes:
@@ -73,9 +150,9 @@ The shared DESI input is `$SCRATCH/bedcosmo/desi/tiny_dr1/`. Every prior build
 owns its exact EAZY-compatible bank under `templates/`; the KDE/flow and its
 component spectra therefore move and snapshot as one unit.
 
-`build_prior` also writes ``build.log`` and ``build_provenance.json`` into that
+`eazy.build_source` writes ``build.log`` and ``build_provenance.json`` into that
 directory. The provenance records the template bank, template normalization
-interval, spectral fitting and selection cuts, input paths, and KDE request.
+interval, spectral fitting and selection cuts, and input paths.
 Each HEALPix fit also has a ``fit_provenance.json`` beside its CSV. Combining
 patches rejects incompatible template/normalization settings, and the build
 provenance is embedded in the KDE artifact so NumVisits can validate and reuse
@@ -90,7 +167,7 @@ rest-frame matrix, then learn the production basis and coefficient prior:
 python -m bedcosmo.num_visits.empirical.desi.build_matrix \
   --max-spectra 0
 
-python -m bedcosmo.num_visits.empirical.desi.build_prior --rank 8
+python -m bedcosmo.num_visits.empirical.desi.build_source --rank 8
 ```
 
 This writes the prior to `num_visits/empirical_prior/desi8/` and its template
@@ -143,19 +220,19 @@ Existing outputs are skipped unless `--force-desi` or `--force-fit` is set.
 
 ```bash
 # KDE only (fits + combine already done)
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
-  --build-name empirical_prior/eazy12 \
-  --skip-desi --skip-fit --skip-combine
+python -m bedcosmo.num_visits.empirical.build_prior \
+  --source eazy --method kde \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12"
 
-# Single patch, no KDE
-python -m bedcosmo.num_visits.empirical.eazy.build_prior \
-  --healpix 23040 --skip-kde
+# Single patch source fit
+python -m bedcosmo.num_visits.empirical.eazy.build_source \
+  --healpix 23040
 
 # Refit all patches after changing fit settings
-python -m bedcosmo.num_visits.empirical.eazy.build_prior --force-fit
+python -m bedcosmo.num_visits.empirical.eazy.build_source --force-fit
 
 # Classic 6-template EAZY bank (separate scratch tree; 7D ILR prior)
-python -m bedcosmo.num_visits.empirical.eazy.build_prior --template-source eazy6
+python -m bedcosmo.num_visits.empirical.eazy.build_source --template-source eazy6
 ```
 
 Train against that build with the same `cosmo_model: empirical`, overriding the
@@ -183,11 +260,10 @@ that the parameter file exists under that build's `templates/` directory.
 | `--desi-dir` | `$SCRATCH/bedcosmo/desi/tiny_dr1` | Local DESI tree root |
 | `--n-max` | all candidates | Subsample per patch (testing only) |
 | `--z-min` | `0.01` | Redshift floor at candidate selection |
-| `--max-chi2-dof` | `1.2` | Quality cut in fits and KDE table |
+| `--max-chi2-dof` | `1.2` | Quality cut in fits |
 | `--force-desi` | off | Re-download DESI even if coadd exists |
 | `--force-fit` | off | Re-fit even if per-patch CSV exists |
-| `--skip-desi/fit/combine/kde` | off | Run subset of steps |
-| `--kde-sample` | `20000` | Post-save KDE diagnostic triangles (`0` to skip) |
+| `--skip-desi/fit/combine` | off | Run subset of source steps |
 
 ---
 
@@ -195,9 +271,10 @@ that the parameter file exists under that build's `templates/` directory.
 
 | File | Role |
 |------|------|
-| `eazy/build_prior.py` | **EAZY orchestrator:** DESI download → fits → combine → KDE |
-| `desi/build_matrix.py` | DESI selection → manifests → rest-frame training matrix (input to `desi/build_prior.py`) |
-| `desi/build_prior.py` | **Direct DESI orchestrator:** basis learning → full-population refit → KDE |
+| `eazy/build_source.py` | **EAZY source:** DESI download → fits → combine |
+| `desi/build_matrix.py` | DESI selection → manifests → rest-frame training matrix (input to `desi/build_source.py`) |
+| `desi/build_source.py` | **Direct DESI source:** basis learning → full-population refit → coefficient table |
+| `build_prior.py` | Select the ILR KDE or direct spline density from an existing coefficient source |
 | `desi/compare_ranks.py` | Optional diagnostic: held-out error of quick NMF bases at several ranks |
 | `paths.py` | Default scratch paths (`get_prior_kde_path`, `get_desi_data_dir`, …) |
 | `desi_get_dr_subset.py` | Download DESI DR1 coadd + redrock for selected HEALPix patches |
@@ -238,7 +315,7 @@ basis learning additionally uses the rest-frame matrix stored beside it.
 
 **Notebook:** `experiments/num_visits/notebooks/empircal_prior.ipynb`
 
-**Environment:** run all pipeline steps in the `bedcosmo` conda env (`pip install -e ".[sed-prior]"` for `fitsio`). Invoke scripts as modules, e.g. `python -m bedcosmo.num_visits.empirical.eazy.build_prior`.
+**Environment:** run all pipeline steps in the `bedcosmo` conda env (`pip install -e ".[sed-prior]"` for `fitsio`). Invoke scripts as modules, e.g. `python -m bedcosmo.num_visits.empirical.eazy.build_source`.
 
 ---
 
@@ -282,11 +359,12 @@ weights.
 ### End-to-end pipeline
 
 ```text
-eazy/build_prior.py  (one command; steps skip existing outputs)
+eazy/build_source.py  (one command; steps skip existing outputs)
   Step 1  ensure DESI coadd + redrock under desi/tiny_dr1/
   Step 2  eazy/fit_eazy_weights_to_desi.py  →  num_visits/<build>/healpix/hp*/desi_eazy_empirical_weights.csv
   Step 3  eazy/combine_healpix_weights.py   →  num_visits/<build>/desi_eazy_empirical_weights.csv
-  Step 4  fit_sed_prior_kde.py → sed_prior_kde_native.joblib
+empirical/build_prior.py --source eazy --method kde
+          fit_sed_prior_kde.py → sed_prior_kde_native.joblib
         ↓
 diagnostic_plots.py all         →  diagnostics/{clr_triangle,redshift_histograms,...}/
 eazy/run_healpix_diagnostic_plots.sh → per-patch fit triangles (optional; skipped during build)
@@ -488,7 +566,7 @@ a, log_s, z = samples_to_coeffs(x, n, parameterization="ilr")
 
 ## Step 3: Prior normalizing flow (`train_sed_prior_flow.py`)
 
-The checked-in configuration uses `density_type: flow`: the empirical prior
+The optional ILR configuration uses `density_type: flow`: the empirical prior
 pool is drawn from a trained zuko NSF rather than directly from the KDE. Train
 both spaces from the same native KDE artifact and save them beside it:
 
@@ -496,10 +574,10 @@ both spaces from the same native KDE artifact and save them beside it:
   prior-pool samples and scores the prior when `transform_input: false`.
 - **`gaussianized`** models those same rows after the production joint
   Gaussianizer, `y = T(x)`. It supplies the prior density used by BED when
-  `transform_input: true`, which is the current empirical training default.
+  `transform_input: true`, when that ILR configuration enables input transformation.
 
 The gaussianized KDE joblib is only an offline diagnostic; it is not the
-gaussianized prior flow. With the current default (`density_type: flow` and
+gaussianized prior flow. With the ILR configuration (`density_type: flow` and
 `transform_input: true`), both `.pt` files are required: native for sampling,
 gaussianized for density scoring. Entropy is the Monte Carlo expectation
 `H = -E[log p_flow]`; the flow supplies a directly evaluable log density rather
@@ -591,7 +669,7 @@ pass the path explicitly for DESI8 or a reduced EAZY build.
 
 ## Coverage and template activation (`diagnostics_plots.py`)
 
-For an existing DESI build, `desi.build_prior --prior-only` rebuilds the
+For an existing DESI build, `desi.build_source --prior-only` rebuilds the
 coefficient-row selection and KDE without retraining the basis. See
 [DESI prior-only rebuild](desi/README.md#rebuild-only-the-prior-from-an-existing-basis);
 prior flows must then be retrained separately.
@@ -668,7 +746,7 @@ heatmap/histogram bin count (defaults 70/24). No build files are modified.
 Pass `--log-flux` for logarithmic y-axes in the top and middle template rows.
 Nonpositive flux is masked, not replaced by a floor; histograms remain linear.
 `--flux-max 20` caps all template panels at 20 in mean-normalized flux units.
-DESI `build_prior` automatically saves this diagnostic as `template_redshifts.png`
+DESI `build_source` automatically saves this diagnostic as `template_redshifts.png`
 in each build directory, with a cap of 12, including prior-only and skip-KDE builds.
 On linear axes their range is 0–20; histogram axes are unaffected. This crops
 the display only and does not change template data or normalization.
@@ -701,6 +779,359 @@ python -m bedcosmo.num_visits.empirical.diagnostic_plots clr-triangle \
 
 ---
 
+## Offline sparse-mixture prototype
+
+[`scripts/prototype_empirical_mixture.py`](../../../../scripts/prototype_empirical_mixture.py)
+implements the [P0 + bounded-KDE proposal](https://app.notion.com/p/3ada57f3be184b3b83121160e6ef4e71)
+as an offline experiment on the fitted normalized coefficients `a1`…`aK`.
+It reads a completed build's coefficient CSV and native KDE, and verifies that
+CSV selection reproduces the existing KDE training rows before comparing draws.
+It does not refit the templates, modify the source build, or write MLflow state.
+
+```bash
+python scripts/prototype_empirical_mixture.py \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
+  --output-dir experiments/num_visits/plots/mixture_prototype \
+  --n-samples 10000 --seed 7 --bandwidth 0.03 --zero-threshold 0
+```
+
+For each component, estimate the fraction at or below `--zero-threshold`
+(default 0, exact zeros) and fit the remaining fractions with a Gaussian KDE.
+`--bandwidth` is an absolute standard deviation in coefficient-fraction units;
+Gaussian draws reflect repeatedly at the threshold and 1 to remain bounded.
+Independent zero/positive indicators are conditioned on at least one positive
+component; sampled rows are then normalized to sum to one. Conditioning changes
+the zero probabilities (the report includes the conditional values), and
+normalization changes the positive marginal densities. The threshold applies
+before normalization; positive final fractions can fall below it.
+Scale and redshift are bootstrapped as empirical pairs, independently of the
+coefficient draws. This preserves their mutual dependence but loses their
+relationship with the coefficients, as well as joint coefficient activation
+and amplitude structure. This is a sampling prototype; its atoms on simplex
+faces cannot be substituted into continuous ILR/flow entropy calculations.
+
+The output directory must be outside the source build; use a fresh directory
+for each comparison. Outputs include `samples.npz` (training, mixture and ILR
+KDE draws with named physical features), `mixture_fit.npz` (raw training weights,
+fitted P0, bandwidth and threshold), `comparison.json` (input fingerprints,
+settings, zero fractions, active counts, KS statistics, correlation errors and
+unseen support patterns), and `marginals.png` / `correlations.png`.
+Reload the saved fit with `numpy.load`, reconstruct `CoefficientMixture` from
+`training_weights`, `bandwidth`, and `zero_threshold`, then call `.sample`.
+Diagnostics are descriptive comparisons on the fitted population, not held-out
+validation. Exact-zero KS statistics penalize the smooth ILR baseline by
+construction; assess dependence and positive marginals alongside zero recovery.
+
+Plot specific dependence failures from the saved draws, without resampling:
+
+```bash
+python scripts/plot_empirical_mixture_failures.py \
+  --samples-path experiments/num_visits/plots/mixture_prototype/samples.npz \
+  --output-dir experiments/num_visits/plots/mixture_prototype/failures
+```
+
+This writes `dependence_failures.png/.pdf`: coefficient-pair and coefficient–redshift
+histograms with shared axes, population-normalized bin probabilities, Pearson
+correlations and conditional means (bins with at least 30 objects).
+`zeros_and_positive_values.png/.pdf` compares exact-zero frequencies and
+positive-value empirical CDFs for a1/a7. These examples require those named
+features in the saved sample file. The ILR positive CDF includes its smoothed
+near-zero values, so it is not conditioned on the original fitted active mask.
+
+### Joint activation-pattern experiment
+
+The independent sampler above is a deliberately limited baseline, not a test of
+whether all zero-mass mixture priors are suitable. The joint experiment retains
+observed template activation patterns and smooths complete coefficient/scale/
+redshift rows without CLR, ILR, a gaussianizer or a prior normalizing flow:
+
+```bash
+python scripts/prototype_joint_empirical_mixture.py \
+  --samples-path experiments/num_visits/plots/mixture_prototype/samples.npz \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
+  --output-dir experiments/num_visits/plots/joint_mixture_prototype \
+  --bandwidth 0.3 --seed 17 --n-samples 10000
+```
+
+This reads the raw fitted population saved by the first experiment, splits it
+80/20 using `--seed`, and fits all three models on the training rows only. The
+existing ILR KDE is refitted for this comparison; its original artifact has
+already seen the held-out rows. The independent baseline retains its original
+0.03 absolute coefficient bandwidth; the ILR baseline uses 0.3 standardized units.
+Held-out DESI fits are the reference, with a joint empirical bootstrap as a
+no-smoothing control. This is a random galaxy split, not independent sky-region
+validation.
+
+The joint model samples an observed activation pattern with its empirical
+frequency, then chooses a complete fitted row uniformly within that pattern.
+This row is the shared center of a product Gaussian KDE kernel across active
+fractions, `log_c_scale`, and `z`. Kernel widths are `--bandwidth` times each
+feature's within-pattern population standard deviation. This is a joint KDE:
+independent noise within a kernel does not make its joint donor coordinates
+independent. Coefficients reflect into [0,1], auxiliary coordinates reflect
+into global training bounds, inactive coefficients remain exactly zero, and
+fractions are normalized. These boundary operations change the raw kernel
+density. Singletons and constant coordinates have zero smoothing; `--bandwidth 0` gives a joint empirical bootstrap. Patterns absent from training have zero
+probability, including any unseen patterns in the held-out set. No merging or
+fallback density is hidden behind sparse patterns. The report lists pattern
+counts and the population mass in singleton and fewer-than-20-row patterns;
+20 is a descriptive sparsity marker, not a validated sufficiency threshold.
+
+The experiment loads the selected build's actual exported template files from
+`prior_args.yaml` and synthesizes noiseless ugrizy AB magnitudes with the full
+native `lsst2023` response curves. It uses the DESI flux unit (`1e-17`) and
+`f_lambda = exp(log_c_scale) * sum(a_k * template_k) / (1+z)`. Missing wavelength
+coverage or nonpositive photometric flux raises an error. LSST colors provide a
+physical comparison to the fitted population through the same template bank;
+they do not establish agreement with independent observed LSST galaxies.
+
+Use a fresh output directory outside the source build. Outputs are
+`comparison.json` (split, input hashes, pattern counts and held-out coefficient/
+color diagnostics), `samples.npz` (physical rows and split indices),
+`joint_fit.npz` (training rows and bandwidth), `photometry.npz` (ugrizy magnitudes),
+and PNG/PDF figures `relationships`, `lsst_colors`, and `pattern_coverage`.
+Reconstruct `JointPatternMixture(training_rows, bandwidth=...)` from
+`joint_fit.npz` to draw more samples. Neither source artifacts nor MLflow state
+are modified. This remains an offline generative sampler: it supplies no scored
+simplex density or entropy/EIG integration for BED.
+
+### View the output priors in physical coordinates
+
+```bash
+python scripts/plot_empirical_output_priors.py \
+  --comparison-dir experiments/num_visits/plots/joint_mixture_bandwidth01 \
+  --output-dir experiments/num_visits/plots/output_prior_comparison
+```
+
+This reads the saved joint samples, matched ILR h=0.3 samples, held-out fitted
+rows, and training rows from a joint experiment. It also refits ILR at h=0.05
+on those same training rows, using the saved split seed. No source prior or
+normalizing flow is modified. Choose a fresh output directory.
+
+Outputs are `physical_marginals.png/.pdf` (all template fractions, log scale,
+and redshift; y-axis is population percentage per equal-width bin),
+`physical_corner.png/.pdf` (a3, a6, log scale and redshift with approximate
+68%/95% sample contours), and `zero_structure.png/.pdf` (exact-zero frequencies
+and the number of nonzero template fractions). All histograms include every
+sample; the first fraction bin includes exact zeros and small positive weights.
+The separate zero plot distinguishes these. Corner contours use identical
+0.7-bin Gaussian smoothing for display only and do not change prior samples.
+This is a KDE-stage comparison before any trained prior-flow approximation.
+`physical_prior_samples.npz` and `plot_metadata.json` record physical draws,
+labels, bandwidths, and population sizes. Bandwidth units differ between the
+joint and ILR models.
+
+### Joint-color robustness and density audit
+
+Run the broader comparison with:
+
+```bash
+python scripts/validate_joint_empirical_mixture.py \
+  --samples-path experiments/num_visits/plots/mixture_prototype/samples.npz \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
+  --output-dir experiments/num_visits/plots/joint_mixture_validation \
+  --n-samples 1000
+```
+
+The fixed protocol uses fresh random 80/20 split seeds 37, 71, and 109, plus
+leave-one-region-out for the three most populated HEALPix regions in the source
+CSV. It verifies that the saved raw population matches that CSV's quality
+selection. Both joint-mixture and ILR KDE models are refitted on each training
+subset at bandwidths 0.05, 0.1, 0.3, and 0.6; these numbers have different
+coordinate units in the two families. Every bandwidth is reported. This is an
+exploratory sweep, not nested bandwidth selection followed by an untouched final
+test. The NMF template bank was learned earlier and is shared, so the region
+holdouts test the coefficient prior rather than an independent end-to-end NMF
+pipeline.
+
+Full five-dimensional color structure is measured with RBF MMD squared and
+sliced Wasserstein distance over 64 fixed random directions. Scales and kernel
+length are determined from training colors only. These joint metrics use equal
+subsamples of at most 500 objects per population, with identical reference
+subsamples and directions within each split. The nonnegative biased MMD
+estimator has a finite-sample floor; a matched empirical-bootstrap control
+provides context. Marginal color KS, color correlation error and coefficient
+correlation error are also reported. Differences are descriptive, not formal
+significance claims.
+
+Outputs are `validation.json`, per-split JSON reports and NPZ color draws/split
+indices, `reference.npz` containing full raw fitted rows and synthetic
+photometry, and `robustness.png/.pdf` plus `color_color.png/.pdf`. Source files
+remain read-only. All output directories must be new and outside the source
+prior build.
+
+Audit continuous-pattern density evaluation separately:
+
+```bash
+python scripts/audit_empirical_mixture_density.py \
+  --fit-path experiments/num_visits/plots/joint_mixture_bandwidth01/joint_fit.npz \
+  --output-dir experiments/num_visits/plots/joint_mixture_density_audit_refined
+```
+
+The fit path selects the previously saved joint model; the example uses its
+0.1-bandwidth sensitivity run. For a pattern with m active fractions,
+pre-normalized reflected coefficients satisfy `x_i = t*a_i`. The induced density
+in the first m−1 active-fraction coordinates integrates the product kernel
+against `t**(m-1)` over `0 < t < 1/max(a)`, then multiplies by the scale/redshift
+kernels. Summing donor contributions with weight `1/N` includes the discrete
+pattern probability. This radial integration is necessary: evaluating the raw
+Gaussian KDE at normalized fractions gives the wrong density.
+
+The audit checks numerical convergence at quadrature orders 128, 256, 512,
+and 1024 on 24 sampled eligible rows, and independently checks normalization
+on a two-component simplex. Outputs are `density_audit.json` and
+`density_queries.npz`. Exact unseen patterns receive zero density. Patterns
+with zero-width auxiliary kernels or degenerate coefficient kernels deliberately
+raise an error; atoms are never replaced with arbitrary finite densities.
+The audit reports their population mass. A one-component active simplex is
+zero-dimensional and its coefficient mass is handled explicitly.
+
+This is not a complete EIG implementation. The reference measure counts
+activation patterns and uses continuous fraction coordinates within each
+nondegenerate face. Singleton and other singular components need additional
+measure-aware treatment. The current all-parameter posterior flow uses
+continuous ILR coordinates, in which exact-zero faces have no finite
+coordinates. Prior and posterior densities must share a compatible measure
+before their entropy terms can be combined. Numerical density convergence on
+a small subset is not evidence of correct prior entropy or EIG.
+
+### Coefficient-first validation and production verification
+
+For the primary goal of recovering the fitted DESI coefficient population,
+compare priors directly in `(a1,...,aK,log_c_scale,z)` rather than choosing a
+method by its color agreement:
+
+```bash
+python scripts/validate_empirical_coefficient_prior.py \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift" \
+  --output-dir experiments/num_visits/plots/coefficient_prior_validation \
+  --n-samples 4000
+```
+
+Use `--prior-dir .../desi8` and a different new output directory to check the
+currently configured production source. Add optional
+`--mlruns-dir "$SCRATCH/bedcosmo/num_visits/mlruns"` to audit frozen run settings
+and initialization logs alongside the comparison. The command reads existing data only;
+it does not submit training, alter prior builds, or update MLflow. It audits
+frozen run artifacts directly from the local tracking directory, avoiding
+tracking-client calls that could write metadata. `production_audit.json`
+records the KDE object's actual kernel/bandwidth, parameterization, source,
+training count, snapshot hash, and prior-pool initialization log evidence when
+available. A configured flow backend means the frozen native prior flow
+supplies the actual prior pool; the KDE is its target distribution. The flow
+approximation itself is not evaluated by this coefficient-KDE comparison.
+
+The fixed outer protocol uses random seeds 503, 811, and 1297 for 80/20
+train-development/test splits, plus three leave-one-region-out tests for the
+most populated HEALPix regions. Each development subset reserves 20% for
+bandwidth selection, giving approximately 64/16/20 fit/validation/test for
+random splits. Each method searches `[0.01,0.025,0.05,0.1,0.2,0.3,0.6]` using
+mean validation RBF MMD squared across metric seeds 304, 401, and 509.
+The selected bandwidth is then refitted on the complete development subset
+and evaluated once on the outer test set. Selection at the grid's lowest
+value is a boundary result, not proof of a global bandwidth optimum.
+
+The primary coordinates are physical fractions plus natural-log scale and
+redshift, standardized using the fitting subset only during selection, and
+the development subset only during testing. RBF kernel length is also estimated
+from those training coordinates. Secondary metrics use raw coefficients
+`c_k=exp(log_c_scale)*a_k` together with redshift. Both spaces report joint
+MMD squared, sliced Wasserstein distance (128 directions), correlation error,
+and marginal KS. Discrete pattern total variation and exact-zero probability
+errors are reported separately so they do not masquerade as continuous density
+agreement. ILR has no exact-zero coefficient atoms by construction.
+
+All candidates use equal metric subsamples of at most 700 objects. Three metric
+subsamples average sampling variation but are not independent experimental
+replicates. A paired empirical-bootstrap control and ILR h=0.3 reference are
+also scored on every outer split. MMD is the biased nonnegative estimator with
+a finite-sample floor; differences are descriptive, not significance claims.
+The fixed NMF bank was learned before these splits, so this evaluates the prior
+fit conditional on that bank, not an independent NMF training pipeline or the
+accuracy of its extrapolated tails.
+
+The comparison records fit-plus-sampling wall time for each candidate, including
+coordinate preprocessing and boundary handling. Outer test timings are measured
+after validation has warmed imports and exclude file reads, metric calculations,
+plotting, density scoring and prior-NF training. The report records Python,
+NumPy and platform details. Use the same machine and thread settings for timing
+comparisons, for example `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1`. These timings
+measure the offline prior sampler rather than end-to-end BED performance.
+
+Outputs are `comparison.md` (mean outer-test fidelity and runtime, selected
+bandwidths and limitations), `coefficient_validation.json`, optional
+`production_audit.json` when `--mlruns-dir` is supplied, per-split
+JSON/NPZ files with all three index sets and generated/test physical rows, and
+`coefficient_quality.png/.pdf`. The outer test rows never choose bandwidth,
+feature scaling or kernel length. These tests do not establish prior-flow
+approximation quality or posterior/EIG sensitivity.
+
+### Pattern-preserving joint NF prior
+
+Build the direct-fit spline from an existing direct-DESI build's fitted
+coefficients and extrapolated templates, keeping the checkpoint beside its KDE:
+
+```bash
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 \
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
+  --prior-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
+  --epochs 100 --direct-multiscale-steps 1000 --seed 197
+```
+
+This rebuilds the joint KDE, trains the NF, exposes its Gaussianization, validates
+fresh draws and LSST photometry, and creates physical and conditional-Gaussian
+sample triangles. It snapshots the coefficient table, template bank and upstream
+provenance; writes its own `build_provenance.json`, `request.json` and `build.log`;
+and fingerprints source and output artifacts. The `joint_prior/` output must
+be new; on success the checkpoint is also saved as `<source>/joint_prior_flow.pt`
+beside the KDE. The builder does not rerun NMF, coefficient fitting or template extension.
+`source_prior_args.yaml` preserves the upstream ILR configuration as history;
+it is not a runtime configuration for the alternative method.
+
+Defaults are bandwidth 0.1, 120,000 NF training draws, 100 epochs per group,
+20,000 fresh draws per validation population, 2,000 draws per triangle plot,
+two CPU threads and seed 197. Set these with `--bandwidth`, `--n-samples`,
+`--epochs`, `--validation-samples`, `--plot-samples`, `--threads`, and `--seed`.
+The shared NF architecture and checkpoint-selection settings match the defaults
+of the standalone flow stage below. This command runs locally on CPU, without
+SLURM, GPU allocation or MLflow writes.
+
+The new NF stage retains empirical activation-pattern probabilities, trains
+conditional spline flows on the active simplex faces, and preserves singleton
+patterns as explicit point masses. It uses stick-breaking and bounded auxiliary
+logits for the NF coordinates, without CLR/ILR or empirical gaussianization.
+Networks are shared by active-template count and conditioned on the full mask.
+
+The NF prior can be saved, sampled and scored independently, or used by
+`NumVisits` with `density_type: joint_pattern_flow` and `flow_type: MaskNSF`.
+The ordinary `flow` backend continues to use ILR. The same saved NF provides
+`gaussianize(rows)` and `degaussianize(pattern_ids, gaussian_groups)` without
+retraining. Validation writes Gaussian Q–Q plots, moment/KS/covariance
+diagnostics, inverse errors and Jacobian checks.
+
+For full-parameter training with the complete scratch build:
+
+```bash
+./submit.sh train num_visits empirical \
+  --prior-args-path prior_args_joint.yaml \
+  --flow-type MaskNSF --transform-input true \
+  --total-steps 88000 --n-particles-per-device 25
+```
+
+`prior_args_joint.yaml` explicitly selects the joint NF build, physical
+`a1..a8, log_c_scale, z` parameter names and template normalization. The
+posterior predicts a categorical pattern and a conditional Gaussian-coordinate
+flow for each active count; singleton patterns retain exact point masses.
+Gaussianization is internal to this posterior, so `transform_input` must stay
+false and `target_params` must include the complete row. A fixed visits/magnitude
+normalization conditions the networks; it does not alter parameter densities.
+The prior is sampled from its saved NF into the GPU pool, and both prior and
+posterior are scored in the same physical mixed measure for joint EIG. The
+continuous k-NN marginal-EIG estimator is unsupported for this backend.
+Frozen source artifacts live under each run's `artifacts/empirical/`;
+posterior checkpoints include the prior transform weights and geometry, making
+guide reconstruction independent of external prior files.
+
 ## `NumVisits` integration (`empirical`)
 
 ### Config
@@ -726,7 +1157,7 @@ Any `prior_args.yaml` field can be overridden with `--prior-<field>` (dashes for
 underscores). Reserved top-level flags: `--prior-args-path`, `--prior-flow-path`.
 Fields that already start with `prior_` accept a short form (`--prior-pool-size` →
 `prior_pool_size`).
-With `density_type: flow` (the configured default), the trained flows are
+With the ILR `density_type: flow` configuration, the trained flows are
 snapshotted into the run's `artifacts/empirical/` alongside the KDE. The native
 flow drives the prior pool; the density is scored by the native flow without
 input transformation or by the gaussianized flow with `transform_input: true`.
@@ -896,8 +1327,8 @@ Legacy layouts (`desi_eazy_hp*` at scratch root, `desi_eazy_empirical_prior_full
 | Step | Command / setting |
 |------|-------------------|
 | **Configured source** | `desi8` (`empirical_prior/desi8`, including `templates/`) |
-| **DESI8 build** | `desi.build_matrix --max-spectra 0`, then `desi.build_prior --rank 8` |
-| **EAZY12 build** | `python -m bedcosmo.num_visits.empirical.eazy.build_prior` |
+| **DESI8 build** | `desi.build_matrix --max-spectra 0`, then `desi.build_source --rank 8` |
+| **EAZY12 build** | `python -m bedcosmo.num_visits.empirical.eazy.build_source` |
 | EAZY fit | **NNLS**, **L1** norm, **`z_min=0.01`**, all candidates (no `--n-max`) |
 | KDE | **ILR**, **smooth**, \(\varepsilon=10^{-5}\), bandwidth **0.3** |
 | NF bijector | **`gaussianizer_state` in KDE artifact** (not rebuilt at train/eval) |
@@ -915,3 +1346,238 @@ Legacy layouts (`desi_eazy_hp*` at scratch root, `desi_eazy_empirical_prior_full
 - EAZY: [gbrammer/eazy-photoz](https://github.com/gbrammer/eazy-photoz),
   materialized by default as `empirical_prior/eazy12/templates/eazy12.param`
 - DESI DR1 coadd + redrock under `$SCRATCH/bedcosmo/desi/tiny_dr1`
+
+### Audit simplex kernels against reflection
+
+```bash
+python scripts/audit_dirichlet_empirical_kde.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --output-dir experiments/num_visits/plots/dirichlet_audit
+```
+
+This offline audit uses a 60/20/20 galaxy split, tunes the Dirichlet
+concentration and the within-mask ILR bandwidth using validation sliced
+Wasserstein distance, then compares with the saved Gaussian bandwidth and a
+donor bootstrap on the test split. The ILR Gaussian kernel uses a separate
+OAS shrunk covariance matrix for each mask. Validation tunes a common scale
+multiplier and includes zero smoothing of fractions. All KDEs share donors
+and amplitude and redshift draws. The metrics
+restrict the reference to masks seen in training and report exclusions.
+The figure zooms in on near-zero fractions for the most common mask.
+
+### Compare a prior flow fitted directly to DESI rows
+
+```bash
+python scripts/compare_direct_joint_prior_flow.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --output-dir experiments/num_visits/plots/direct_flow_audit
+```
+
+The CPU audit trains two prior NFs on a 60/20/20 galaxy split. One uses only
+observed training rows and the other uses the same number of reflected KDE
+draws from those rows. Both use the same spline architecture, mask masses,
+singleton policy, auxiliary transform bounds derived from the padded training
+range, and real DESI validation rows for checkpoint selection. The KDE itself
+continues to reflect at the unpadded training ranges. This is a matched-size
+comparison rather than a replica of the full 120,000-draw prior build.
+
+The output contains both loadable flow checkpoints, saved split indices,
+held-out density and sample scores, and near-zero CDF plots. Held-out density
+is averaged over rows on the common modeled support, with exclusions reported.
+Sample scores compare against the full held-out population. No survey
+posterior or EIG is fitted by this command.
+
+To compare likelihood and sample based checkpoint selection on the same split
+saved by that audit, run:
+
+```bash
+python scripts/audit_joint_flow_checkpoint_selection.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --baseline-dir experiments/num_visits/plots/direct_flow_audit \
+  --output-dir experiments/num_visits/plots/sample_selection_audit
+```
+
+Pass the original split seed if it differs from 23. The optimizer, likelihood
+loss, and likelihood based stopping rule stay fixed. The audit verifies the
+training trajectory against the saved baseline. For each active count with
+at least 30 eligible validation galaxies, checkpoint selection minimizes
+sliced Wasserstein distance to those galaxies in standardized physical
+coordinates. It checks every fifth epoch and every likelihood best, reusing
+2,048 fixed Gaussian draws and empirical masks per count. Smaller groups
+retain likelihood selection. The full test split is used only for scoring
+the saved models and the raw reflected KDE.
+
+### Fine-tune direct spline priors for sample fidelity
+
+```bash
+python scripts/tune_joint_prior_sample_loss.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --output-dir experiments/num_visits/plots/sample_loss_audit \
+  --full-reference --batch-size 2048 --nll-weight 0.08 --seed 197
+```
+
+This CPU audit starts from a direct DESI prior flow. It minimizes the distance
+between projected physical samples and fitted DESI rows, together with a
+weighted likelihood term. Synthetic draws are generated by the candidate
+flow during optimization. Validation selects a checkpoint by sample distance
+within 0.15 nats per galaxy of the starting model's validation log density.
+The experimental `--low-noise` option stratifies mask draws, uses scrambled
+Sobol Gaussian draws, and decays the learning rate. The experimental
+`--moment-weight` adds a penalty on standardized physical covariances. Use `--baseline-dir` to
+reuse a compatible direct-flow split and `--warm-start` to continue from
+a checkpoint fitted on that split. The script saves test metrics, model
+checkpoints, and the exact split indices for comparison with the raw KDE
+and whole-row resampling.
+
+To compare the combined sample and likelihood loss from initialization with a
+likelihood warm start at matched CPU time, run:
+
+```bash
+python scripts/compare_joint_flow_training_schedules.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --splits experiments/num_visits/plots/sample_loss_audit/splits.npz \
+  --output-dir experiments/num_visits/plots/training_schedule_audit \
+  --seed 197
+```
+
+Both schedules start from identical random network weights and use the same
+architecture and training-set coordinate standardization. The warm schedule
+uses likelihood training followed by `--warm-steps` combined updates
+(default 180). The combined-only schedule uses its measured CPU time, with a
+final validation check when that budget is exhausted. Set `--cold-learning-rate`
+to check whether the combined loss benefits from faster updates when starting
+from random weights. Both select for
+validation sample distance subject to the same floor of 0.15 nats below the
+likelihood-only model. If no checkpoint meets the floor, the audit reports
+that outcome and scores the available checkpoint with highest validation
+likelihood. The output includes both fitted flows, the likelihood-only
+checkpoint, and validation and test scores.
+
+### Train the direct spline in a single optimizer run
+
+```bash
+python scripts/audit_joint_flow_single_run.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --output-dir experiments/num_visits/plots/single_run_prior \
+  --seed 197 --cpu-seconds 250
+```
+
+This command initializes from the training galaxies alone. It retains the
+same Adam optimizer throughout. The first 22% of the CPU budget uses
+likelihood only and skips the sampling pass. The loss weights change smoothly
+until 45% of the budget, reaching the sample loss plus 0.08 times the
+negative log likelihood. The learning rate declines from 0.001 to 0.0002
+during the same transition. Validation chooses a checkpoint for sample
+fidelity within 0.15 nats of the best likelihood observed in the early
+period. The command saves a reloadable prior, its metrics, and split indices.
+Use `--group-warmup` to draw likelihood batches from one active-count group
+at a time during the first 22% of training.
+
+Pass `--splits` to reuse saved galaxy split indices or `--baseline-dir`
+with an output from the matched schedule audit to reuse its CPU budget and
+validation density floor for a controlled comparison.
+
+Use `--schedule switch` to run the established likelihood-then-combined
+recipe in the same command. The trainer selects the likelihood checkpoint
+internally and saves only the final prior. This recipe uses the fixed 100 epoch
+likelihood cap and 180 combined updates. Omit `--cpu-seconds`,
+`--baseline-dir`, and `--group-warmup` with this schedule.
+
+### Audit fine structure in the direct spline
+
+```bash
+python scripts/tune_joint_prior_local_detail.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --baseline-dir experiments/num_visits/plots/training_schedule_audit \
+  --output-dir experiments/num_visits/plots/local_detail_audit
+```
+
+The audit reloads the direct spline from the likelihood-to-combined recipe.
+It compares equal numbers of additional updates with and without a local
+histogram loss. Adjust the local term with `--local-weight` (default 0.55).
+The pilot updates only the all-eight-active flow and targets
+the two physical pairs highlighted in the distribution plots: fractions 3
+and 8, and log amplitude and redshift. The two Gaussian bin widths and grids
+are set using training rows. Both fits select by local validation distance,
+with a conditional validation likelihood floor. The audit scores the fitted
+checkpoints on both the all-active test rows and the full test distribution.
+
+### Audit the full-dimensional multiscale loss
+
+```bash
+python scripts/audit_multiscale_joint_prior_flow.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --baseline-dir experiments/num_visits/plots/training_schedule_audit \
+  --variant current_multiscale \
+  --output-dir experiments/num_visits/plots/multiscale_audit
+```
+
+Run with `--variant current_old`, `current_multiscale`, and
+`larger_multiscale`. The first two share a saved likelihood checkpoint;
+the larger flow uses five transforms, 12 bins, and 96 hidden units per
+layer. It fits its own likelihood checkpoint on the same training split,
+or can reload one with `--large-init`. The three fits use the same number
+of combined updates (default 120) and full batch size (default 2048).
+
+The multiscale loss uses Gaussian kernels over standardized **full physical
+rows within each exact mask**. Bandwidths are half, one, and twice the
+training mask's typical tenth-neighbor distance. The local penalty uses
+masks with at least 75 training galaxies and caps each mask at 128 sampled
+rows per update by default. Adjust the per-mask cap with `--mask-batch-cap`. All variants use the same validation selection rule and
+likelihood floor. Reports give full-population scores and a per-scale
+score for common masks, with the number of rated test galaxies.
+
+Use `--device cuda` (optionally with `--batch-size` to change the sample
+count) for the combined optimization. The saved prior, validation, test
+audit, and any initial likelihood fit run on CPU.
+
+
+To emphasize broad joint structure, set `--scale-weights FINE MEDIUM BROAD`.
+The three weights are normalized before training so that a common
+multiplier does not change the overall objective. They default to equal
+weights. `--mmd-weight` sets the total strength of that loss term
+(default 4), while the likelihood term and validation checkpoint score
+stay fixed for comparison.
+
+### Audit a within-mask spline mixture
+
+```bash
+PYTHONPATH=src:scripts python scripts/audit_mask_spline_mixture.py \
+  --fit "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8_full_redshift_joint_v2/joint_kde_fit.npz" \
+  --baseline-dir experiments/num_visits/plots/training_schedule_audit \
+  --multiscale-prior experiments/num_visits/plots/multiscale_audit/prior_flow.pt \
+  --output-dir experiments/num_visits/plots/mask_spline_mixture
+```
+
+The training-schedule audit supplies the galaxy partitions and the
+likelihood-only comparator. The mixture shares a spline network by active
+count and conditions it on the exact mask and a binary component indicator.
+Masks with at least `--min-mask-count` fitted rows (default 75) have two
+components with learned mask-specific weights and locations. A Gaussian
+mixture initialized on encoded training rows sets their starting locations.
+Rare masks use one component, and singleton masks retain their point mass.
+The spline mixture then fits the marginal likelihood on observed rows in
+one pass through the training schedule, with early stopping by held-out
+likelihood. The maximum is `--epochs` (default 100).
+
+The audit saves a sampling and density-scoring checkpoint and compares the
+mixture, likelihood-only spline, multiscale spline, and raw KDE on the same
+validation and test galaxies. The mixture artifact does not provide a
+component-free Gaussianization transform for the survey runtime.
+
+To compare both architectures with the same multiscale objective, replace
+`--multiscale-prior` with `--mixture-init PATH`, passing the mixture
+checkpoint from the likelihood-only audit. This runs 120 updates by default
+(`--steps`), starting the single spline at the likelihood-only checkpoint
+in the baseline directory. Both fits use the same batches, sample loss,
+likelihood term, validation score, and allowable validation likelihood
+drop from their respective starting checkpoints. Mixture training simulates
+hard component draws and uses a straight-through gradient for the component
+weights. The likelihood term still marginalizes the components exactly.
+The audit writes both selected checkpoints and their validation histories.
+
+Use `python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline --direct-multiscale-steps 1000`
+to write a runnable build of the larger direct-fit spline. The default
+branch of that builder fits the prior NF to KDE draws. See the
+[NumVisits run commands](../../../../experiments/num_visits/README.md#build-and-run-the-direct-multiscale-desi-spline)
+for the required source artifacts and runtime configuration.

@@ -116,6 +116,7 @@ Each parameter entry contains:
 - **`prior_args_gamma.yaml`** -- `z ~ Gamma(shape=3.0, z_0=0.3)`, a more realistic galaxy redshift distribution.
 - **`prior_args_bbt.yaml`** -- the gamma `z` prior plus a broad `T ~ Uniform(4000, 10000)` K (for `bbt`). Band normalization lets `T` span a wide color range without cool sources dropping out of the LSST bands.
 - **`prior_args_bbtm.yaml`** -- the gamma `z` prior plus `T ~ Uniform(4000, 10000)` K and `M_ref ~ Uniform(-22, -20)` (for `bbtm`). `M_ref` is the rest-frame AB absolute magnitude at `ref_wavelength`; under `norm_mode: monochromatic` the SED amplitude is pinned to it, so brightness (`M_ref`) and color (`T`) are decoupled and cooling does not dim the source in-band. The range straddles a bright super-L* galaxy (-22) and a fainter one (-20); `M* ~ -21` for the local luminosity function.
+- **`prior_args_joint.yaml`** -- the default joint-pattern spline prior over physical fractions, log amplitude and redshift, used with `MaskNSF` and `transform_input: true`.
 - **`prior_args_empirical.yaml`** -- the empirical SED prior over ILR features (`f1..f_{K-1}`, `log_c_scale`, `z`). Select an EAZY bank with `template_source: {eazy12, eazy6}` or a direct-DESI build by its directory name (for example `desi4`, `desi6`, or `desi8`); direct-DESI metadata is loaded from that build's `prior_args.yaml`. EAZY also supports optional `reduced_templates: "t7,t10"` (default `null` = full bank). `density_type` selects `{kde, flow}` and **defaults to `flow`**. See the [Cosmology Models](#cosmology-models-modelsyaml) section (`empirical`) for details.
 
 ## Likelihood Model
@@ -250,6 +251,38 @@ are fit to the DESI/EAZY template weights by `src/bedcosmo/num_visits/empirical/
 
 Either way, training draws from a GPU-resident pool of prior samples (drawn from the flow, or KDE samples) and integrates the template SEDs on the GPU. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
 
+### Joint-pattern empirical default
+
+`prior_args_joint.yaml` selects the DESI8 joint-pattern NF build using
+`density_type: joint_pattern_flow`. Its public parameters are the physical
+fractions `a1..a8`, `log_c_scale`, and `z`; exact inactive zeros and singleton
+atoms are preserved. This backend requires `flow_type: MaskNSF`, all target
+parameters, and uses `transform_input: true`:
+
+```bash
+./submit.sh train num_visits empirical \
+  --prior-args-path prior_args_joint.yaml \
+  --flow-type MaskNSF --transform-input true \
+  --total-steps 88000 --n-particles-per-device 25
+```
+
+The posterior learns a categorical activation-pattern distribution conditioned
+on photometry and visits, plus conditional spline flows within each continuous
+face. Those flows use the saved prior's Gaussian coordinates internally; the
+`transform_input` selects the saved prior transform, which the posterior applies internally.
+Singleton-pattern posterior probabilities are categorical masses at their exact
+saved points. Prior and posterior physical scores use the same pattern/face/atom
+measure and Jacobians for joint EIG. Both frozen prior and learned posterior
+weights, masks, bounds and normalization constants are embedded in checkpoints.
+The run also snapshots the source prior, KDE inputs, build provenance and bank
+under `artifacts/empirical/`.
+
+This is an alternative backend; the existing ILR configuration remains the
+default. Its mixed categorical/continuous posterior architecture differs from
+the ordinary ILR flow. The older continuous k-NN marginal-EIG estimator is not
+applicable to this backend's atoms and simplex faces. Use joint EIG for these
+initial comparisons.
+
 ## Marginal EIG over parameter subsets (`eval_args.yaml`)
 
 In addition to the joint EIG over all cosmological parameters, evaluation can
@@ -306,3 +339,38 @@ per-design `eigs_avg`/`eigs_std` (the nominal design's value is
 `eigs_avg[nominal_index]`) and the marginal prior entropy. Evaluation also produces `eig_designs_marginal_<subset_id>` (EIG
 vs design for the subset, over all input designs) and
 `posterior_marginal_<subset_id>` (triangle plot restricted to the subset).
+
+### Build and run the direct multiscale DESI spline
+
+Start with a local DESI8 source build containing
+`desi_eazy_empirical_weights.csv`, `templates/`, `prior_args.yaml`, and
+`build_provenance.json`. Set `SOURCE` to that directory. The builder
+reuses those coefficients and the extrapolated templates.
+
+```bash
+export SCRATCH="${SCRATCH:-$HOME/scratch}"
+SOURCE="$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8"
+PRIOR="$SOURCE/joint_prior"
+python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
+  --prior-dir "$SOURCE" \
+  --epochs 100 --direct-multiscale-steps 1000 --seed 197
+
+./submit.sh train num_visits empirical --local --gpus 1 --debug \
+  --prior-args-path prior_args_joint.yaml --prior-prior-dir "$SOURCE" \
+  --flow-type MaskNSF --transform-input true \
+  --total-steps 20 --n-particles-per-device 25
+```
+
+The build reserves roughly 20% of rows per sufficiently populated exact
+mask for checkpoint selection, fits a 96-wide, five-transform, 12-bin
+spline directly on the remaining rows, then applies the same multiscale
+objective as the large-spline audit. It writes `joint_prior_flow.pt` beside
+the source KDE in `$SOURCE`, with the flow's own templates, validation
+diagnostics, provenance, and saved split under `$SOURCE/joint_prior/`.
+The joint KDE artifact is built from the fit partition and used for
+diagnostics. This fresh build can produce a different checkpoint from the
+offline two-split audit. `density_type: joint_pattern_flow` selects the spline;
+`density_type: kde` selects the native KDE. The BED run snapshots the selected
+checkpoint and its matching template bank.
+For a longer run, remove `--debug` and set the step budget and execution
+mode appropriate to the destination GPU or scheduler.

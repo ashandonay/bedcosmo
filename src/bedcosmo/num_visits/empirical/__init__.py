@@ -91,34 +91,6 @@ from .templates import (
 )
 
 
-def build_prior(*args: Any, **kwargs: Any) -> Any:
-    """Compatibility wrapper for :mod:`empirical.eazy.build_prior`."""
-    from .eazy.build_prior import build_prior as _build_prior
-
-    return _build_prior(*args, **kwargs)
-
-
-def combine_healpix_weights(*args: Any, **kwargs: Any) -> Any:
-    """Compatibility wrapper for :mod:`empirical.eazy.combine_healpix_weights`."""
-    from .eazy.combine_healpix_weights import combine_healpix_weights as _combine
-
-    return _combine(*args, **kwargs)
-from .templates import (
-    DEFAULT_TEMPLATE_DIR,
-    DEFAULT_TEMPLATE_PARAM_6D,
-    DEFAULT_TEMPLATE_PARAM_12D,
-    load_eazy_template_bank,
-    load_eazy_templates,
-)
-
-
-def build_prior(*args: Any, **kwargs: Any) -> Any:
-    """Compatibility wrapper for :mod:`empirical.eazy.build_prior`."""
-    from .eazy.build_prior import build_prior as _build_prior
-
-    return _build_prior(*args, **kwargs)
-
-
 def combine_healpix_weights(*args: Any, **kwargs: Any) -> Any:
     """Compatibility wrapper for :mod:`empirical.eazy.combine_healpix_weights`."""
     from .eazy.combine_healpix_weights import combine_healpix_weights as _combine
@@ -157,7 +129,6 @@ __all__ = [
     "snapshot_sed_prior",
     "EmpiricalPriorPool",
     "EmpiricalSedPrior",
-    "build_prior",
     "build_gpu_prior_pool",
     "combine_healpix_weights",
     "coeffs_from_sample_row",

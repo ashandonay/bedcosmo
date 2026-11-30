@@ -2,7 +2,7 @@
 """Diagnostic: compare held-out error of quick NMF bases at several ranks.
 
 Reads the matrix written by ``desi.build_matrix``. The bases fitted here are
-not used by ``desi.build_prior``, which learns its own production basis.
+not used by ``desi.build_source``, which learns its own production basis.
 """
 
 from __future__ import annotations
