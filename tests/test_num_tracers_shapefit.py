@@ -19,7 +19,7 @@ import torch
 from bedcosmo.util import init_experiment
 
 _CKPT_DIR = os.path.join(
-    os.environ.get("SCRATCH", ""), "bedcosmo", "num_tracers", "emulator", "shapefit",
+    os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "shapefit",
     "models", "dr1", "base")
 
 pytestmark = pytest.mark.skipif(
