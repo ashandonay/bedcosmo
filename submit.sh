@@ -27,6 +27,9 @@ if [ $# -eq 0 ]; then
     echo "  resume               - Resume training job"
     echo "  restart              - Restart training job"
     echo "  grid                 - Grid-based EIG calculation (CPU or GPU node)"
+    echo "  nmc                  - Nested Monte Carlo EIG over the design pool, without training a flow"
+    echo "                         (Gaussian likelihoods; reads train_args.yaml like train; one GPU)"
+    echo "                         Options: --n-outer (2000), --n-inner (1000000), --chunk-size (10000), --exclude-nominal"
     echo "                         Optional: --nf-eig-data; add --nf-checkpoint PATH.pt (+ run id) for NF posteriors, else EIG-only + grid posterior"
     echo ""
     echo "Grid options:"
@@ -903,6 +906,15 @@ case $JOB_TYPE in
         fi
         ;;
 
+    nmc)
+        SLURM_SCRIPT_FILE="nmc.sh"
+        PYTHON_MODULE="bedcosmo.nmc"
+        FINAL_ARGS=("--cosmo-exp" "$COSMO_EXP" "${YAML_ARGS[@]}")
+        if [ "$DEBUG" = true ]; then
+            FINAL_ARGS+=("--mlflow-exp" "debug")
+        fi
+        ;;
+
     grid)
         SLURM_SCRIPT_FILE="grid.sh"
         PYTHON_MODULE="bedcosmo.grid_calc"
@@ -954,15 +966,15 @@ case $JOB_TYPE in
     *)
         echo "Error: Unknown job type: $JOB_TYPE"
         echo ""
-        echo "Available job types: train, eval, resume, restart, grid"
+        echo "Available job types: train, eval, resume, restart, grid, nmc"
         exit 1
         ;;
 esac
 
-# Log/job name: use job type so logs are labeled train, eval, resume, restart, grid.
-# In --debug mode, train/resume/restart get relabeled to "debug"; grid/eval keep their own names.
+# Log/job name: use job type so logs are labeled train, eval, resume, restart, grid, nmc.
+# In --debug mode, train/resume/restart get relabeled to "debug"; grid/eval/nmc keep their own names.
 LOG_NAME="$JOB_TYPE"
-if [ "$DEBUG" = true ] && [ "$JOB_TYPE" != "grid" ] && [ "$JOB_TYPE" != "eval" ]; then
+if [ "$DEBUG" = true ] && [ "$JOB_TYPE" != "grid" ] && [ "$JOB_TYPE" != "eval" ] && [ "$JOB_TYPE" != "nmc" ]; then
     LOG_NAME="debug"
 fi
 
@@ -1069,13 +1081,13 @@ CLI_OVERRIDES_STR="${CLI_OVERRIDES_STR% }"
 export BED_CLI_OVERRIDES="$CLI_OVERRIDES_STR"
 
 # ──────────────────────────────────────────────────────────────────────
-# Pre-create the MLflow run at submission time (train / restart). For train, also
+# Pre-create the MLflow run at submission time (train / restart / nmc). For train and nmc, also
 # snapshot the referenced config (prior_args/design_args/emulator .pt files) into its
 # artifacts, so editing those files while the job is queued cannot change what the job
 # uses; restart copies config from its source run at job start. The training job
 # attaches to this run via --attach-run-id (see bedcosmo.train).
 # ──────────────────────────────────────────────────────────────────────
-if [ "$JOB_TYPE" = "train" ] || [ "$JOB_TYPE" = "restart" ]; then
+if [ "$JOB_TYPE" = "train" ] || [ "$JOB_TYPE" = "restart" ] || [ "$JOB_TYPE" = "nmc" ]; then
     echo "=========================================="
     echo "Pre-creating MLflow run and snapshotting config..."
     echo "=========================================="
@@ -1437,9 +1449,9 @@ else
         AVAILABLE_GPUS=$(python3 -c "import torch; print(torch.cuda.device_count())" 2>/dev/null) || AVAILABLE_GPUS=0
         [ -z "$AVAILABLE_GPUS" ] && AVAILABLE_GPUS=0
         if [ "$GPUS_SET_BY_USER" = false ]; then
-            if [ "$JOB_TYPE" = "eval" ]; then
+            if [ "$JOB_TYPE" = "eval" ] || [ "$JOB_TYPE" = "nmc" ]; then
                 GPUS=1
-                echo "Eval job: using 1 GPU (override with --gpus if needed)"
+                echo "$JOB_TYPE job: using 1 GPU (override with --gpus if needed)"
             elif [ "$AVAILABLE_GPUS" -le 0 ]; then
                 GPUS=1
                 echo "No GPUs detected; using 1 process (CPU). Training may fail if code requires CUDA."
@@ -1505,8 +1517,8 @@ else
         echo ""
     } | tee "$LOG_FILE"
 
-    if [ "$JOB_TYPE" = "grid" ]; then
-        # grid_calc: single-process python (no torchrun); use --node-type gpu for GPU SLURM nodes
+    if [ "$JOB_TYPE" = "grid" ] || [ "$JOB_TYPE" = "nmc" ]; then
+        # grid_calc and nmc: single-process python (no torchrun); use --node-type gpu for GPU SLURM nodes
         JOB_CMD=(python -m "$PYTHON_MODULE" "${FINAL_ARGS[@]}")
     else
         JOB_CMD=(torchrun --nproc_per_node=$GPUS -m "$PYTHON_MODULE" "${FINAL_ARGS[@]}")

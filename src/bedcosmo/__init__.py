@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Lazy exports avoid importing plotting/IPython (and heavy deps) on every
 # `import bedcosmo` or `from bedcosmo.util import ...`.

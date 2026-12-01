@@ -220,6 +220,10 @@ Both variants then share the same noise model:
 4. Build a **diagonal** covariance matrix `C = diag(sigma^2)` — the six band magnitudes are independent given the SED.
 5. Sample observed magnitudes `y ~ MultivariateNormal(mu, C)`.
 
+Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair. Each pair renders the postage stamp of §2, which makes NMC slower here than for num_tracers.
+
+NMC gives the **joint** EIG over every sampled parameter. It does not give the EIG on a subset such as `z` alone, with the SED parameters as nuisances (the focused-target EIG the empirical model reports): that needs `p(y | z, d)`, itself an integral over the nuisances given `z`. Use the flow for it.
+
 ## Cosmology Models (`models.yaml`)
 
 Defines which parameters belong to each named training variant. `train_args.yaml` selects a block via `--cosmo-model`.

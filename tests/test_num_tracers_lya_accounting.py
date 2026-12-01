@@ -19,7 +19,7 @@ DATASETS = ["dr1", "dr2"]
 DESIGN_ARGS = {"dr1": "design_args_dr1.yaml", "dr2": "design_args_dr2.yaml"}
 _DATA_ROOT = os.path.join(os.environ.get("HOME", ""), "data", "desi")
 _CKPT_DIR = os.path.join(
-    os.environ.get("SCRATCH", ""), "bedcosmo", "num_tracers", "emulator", "bao",
+    os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "bao",
     "models", "dr1", "base", "fourier")
 
 
@@ -210,7 +210,7 @@ def test_design_tool_nominal_matches_the_experiment(accounting):
 
 # ---------------------------------------------------------------- Lya_QSO tables
 _TABLE_PATH = os.path.join(
-    os.environ.get("SCRATCH", ""), "bedcosmo", "num_tracers", "emulator", "bao", "models",
+    os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "bao", "models",
     "dr1", "base", "lya", "v3_absolute", "Lya_QSO.npz")
 
 
@@ -300,7 +300,7 @@ def test_checkpoint_declaring_a_non_absolute_output_is_refused(tmp_path):
 
 
 _LYA_NET = os.path.join(
-    os.environ.get("SCRATCH", ""), "bedcosmo", "num_tracers", "emulator", "bao", "models",
+    os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "bao", "models",
     "dr1", "base", "lya", "v1_sigma_hrdrag_scaled", "Lya_QSO.pt")
 
 

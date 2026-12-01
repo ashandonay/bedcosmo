@@ -2,6 +2,64 @@
 
 All notable changes to this project will be documented in this file.
 
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
+`pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
+
+## [0.2.0] - 2026-11-30
+
+Changes merged between 0.1.0 and this release were not recorded here.
+
+### Added
+
+- **`likelihood(parameters, designs) -> (mean, covariance)` on every experiment** (`BaseExperiment`,
+  `NumTracers`, `VariableRedshift`, `NumVisits`): the single definition of each experiment's Gaussian
+  data model. `pyro_model` samples its observation from it, `grid_calc` evaluates it through
+  `unnorm_lfunc`, and `bedcosmo.nmc` scores it. Contract:
+  - `parameters` holds `sample_parameters`-shaped tensors, `batch_theta + (1,)`; `designs` is
+    `batch_d + (n_design_dims,)`; the two batches broadcast.
+  - It returns the mean `(..., n_data)` and covariance `(..., n_data, n_data)`, each keeping only the
+    batch axes it depends on. A covariance with no theta axes (num_tracers `emulator_covariance:
+    fiducial` or scaling mode, variable_redshift with constant errors) lets NMC factor it once per
+    design; one that follows theta takes NMC's per-(draw, design) path.
+- **`nmc` job: nested Monte Carlo EIG without training a flow** (`src/bedcosmo/nmc.py`,
+  `./submit.sh nmc <cosmo_exp> <cosmo_model>`, `scripts/slurm/nmc.sh`). Reads the same
+  `train_args.yaml` block as `train`, pre-creates and snapshots its MLflow run the same way, and writes
+  `eig_data_*.json` (bits, under `step_0`) with the PCE lower and NMC upper bounds, their midpoint and
+  the outer-sample error, plus `nmc_samples_*.npz` for paired comparisons. Inner prior draws are fresh
+  (the prior-flow cache is bypassed). Options: `--n-outer`, `--n-inner`, `--chunk-size`,
+  `--exclude-nominal`.
+- `util.load_train_config`, `util.add_config_args` and `artifacts.save_design_array`, shared by `train`
+  and `nmc`.
+
+### Changed
+
+- `VariableRedshift.unnorm_lfunc` and `NumVisits.unnorm_lfunc` are built on `likelihood()`.
+  variable_redshift's grid now uses the error table's fractional errors when the table is loaded, as
+  `pyro_model` does (it used the constant sigmas), and no longer reads only the first design label
+  (grids with more than one redshift are untested).
+- `cosmology.D_H_func` / `D_M_func` broadcast the parameters' batch against the redshifts' own batch
+  (unchanged when the shapes already matched).
+- `NumVisits.sample_parameters` honors `use_prior_flow` for the z prior flow, as its callers (joint
+  transform fit, Bijector CDFs) assumed; it returned analytic-prior draws. This changes those fits
+  for runs with a z `prior_flow_path`.
+- The BAO emulator covariance in cosmology mode broadcasts theta against the design; the ShapeFit
+  covariance is no longer allocated at the full theta x design batch when it does not follow theta.
+
+### Removed
+
+- `pyro_oed_src.nmc_eig` (no callers in the package; superseded by `bedcosmo.nmc`). The notebooks
+  `experiments/variable_redshift/notebooks/{dense_guide,model}.ipynb` still import it.
+
+### Fixed
+
+- `grid_calc` for variable_redshift, which failed: `D_H_func` rejected bayesdesign's padded
+  redshift array, and the likelihood's axes did not match bayesdesign's layout.
+- num_tracers tests that looked for emulator checkpoints under `$SCRATCH/bedcosmo/num_tracers/emulator/`
+  now use tracer-forecast-emulator's data root, so 75 of them run instead of skipping.
+- `grid_calc --adaptive-features`, which raised a `TypeError` while building the num_visits
+  feature grid: the call passed `feature_errors=` to `_adaptive_axis`, whose parameter is `errors`.
+
 ## [0.1.0] - 2026-02-03
 
 ### Added

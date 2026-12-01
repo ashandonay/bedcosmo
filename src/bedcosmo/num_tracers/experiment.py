@@ -2109,9 +2109,6 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             else torch.tensor(FIDUCIAL_PARAMS.get("hrdrag", 1.0), device=self.device)
         )
 
-        # Determine batch shape from the passed-ratio (same leading dims as the design).
-        batch_shape = passed_ratio.shape[:-1]
-
         # Convert bedcosmo's hrdrag parameter to the emulator's hrdrag feature,
         # which is the physical h*r_d (desilike _FID convention, fiducial ~99.08).
         # bedcosmo:  D_H/rd = c / (hrdrag_multiplier * hrdrag * E(z))
@@ -2119,8 +2116,15 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         # => h*r_d = hrdrag_multiplier * hrdrag / 100  (= 100*hrdrag when mult=1e4).
         hrdrag_multiplier = getattr(self, "hrdrag_multiplier", 100.0)
         hrdrag_phys = hrdrag * hrdrag_multiplier / 100.0
+
+        # Batch shape: the design's, broadcast with theta's when the covariance follows theta.
+        # At a fixed cosmology the covariance has no theta axes.
+        batch_shape = passed_ratio.shape[:-1]
         if self.covariance_cosmology is not None:
             Om, Ok, w0, wa, hrdrag_phys = self._bao_covariance_cosmology()
+        else:
+            batch_shape = torch.broadcast_shapes(
+                batch_shape, *(torch.as_tensor(v).shape for v in (Om, Ok, w0, wa, hrdrag_phys)))
 
         # Normal path: emulator covariance at the actual design N and the cosmology
         # emulator_covariance selects.
@@ -2699,100 +2703,95 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             pred = self._shapefit_predict("covar", tracer_bin, n, cov_parameters)
             blocks.append(self._shapefit_cov_block(pred[..., :n_q], pred[..., n_q:]))
         mean = torch.cat(means, dim=-1)
+        # At a fixed covariance cosmology the blocks carry only the design's batch axes.
+        cov_batch = torch.broadcast_shapes(*(block.shape[:-2] for block in blocks))
         covariance = torch.zeros(
-            mean.shape + (mean.shape[-1],), device=mean.device, dtype=torch.float64)
+            cov_batch + (mean.shape[-1], mean.shape[-1]), device=mean.device, dtype=torch.float64)
         for i, block in enumerate(blocks):
             covariance[..., i * n_q:(i + 1) * n_q, i * n_q:(i + 1) * n_q] = block
         return mean, covariance
 
     @profile_method
     def pyro_model(self, tracer_ratio):
+        batch_shape = tracer_ratio.shape[:-1]
+        with pyro.plate_stack("plate", batch_shape):
+            parameters = self.sample_parameters(batch_shape)
+            means, covariance_matrix = self.likelihood(parameters, tracer_ratio)
+            return pyro.sample(
+                self.observation_labels[0], dist.MultivariateNormal(means, covariance_matrix)
+            )
+
+    def likelihood(self, parameters, tracer_ratio):
+        """Gaussian likelihood of the data vector: ``(mean, covariance)``.
+
+        ``parameters`` holds ``sample_parameters``-shaped tensors, batch_theta + (1,), and
+        ``tracer_ratio`` is batch_d + (n_classes,); the two batches broadcast. Each output keeps
+        only the batch axes it depends on: a covariance at a fixed cosmology has none of theta's,
+        and with ``vary_z_eff`` off the BAO mean has none of the design's. ``bedcosmo.nmc`` uses
+        this to factor a design's covariance once.
+
+        Returns:
+            mean (..., n_data) and covariance (..., n_data, n_data).
+        """
         if self.analysis == "shapefit":
-            n_tracers = self._shapefit_n_tracers(tracer_ratio)
-            with pyro.plate_stack("plate", n_tracers.shape[:-1]):
-                parameters = self.sample_parameters(n_tracers.shape[:-1])
-                means, covariance_matrix = self._shapefit_likelihood(n_tracers, parameters)
-                return pyro.sample(
-                    self.observation_labels[0], dist.MultivariateNormal(means, covariance_matrix)
-                )
+            return self._shapefit_likelihood(self._shapefit_n_tracers(tracer_ratio), parameters)
 
         passed_ratio = self.calc_passed(tracer_ratio)
-        with pyro.plate_stack("plate", passed_ratio.shape[:-1]):
-            parameters = self.sample_parameters(passed_ratio.shape[:-1])
+        if self.likelihood_mode == "emulator":
+            means = self._bao_means(parameters, self._mean_z_eff(passed_ratio))
+            covariance_matrix = self._build_emulator_covariance(passed_ratio, parameters)
+            return means, self._stabilize_covariance(covariance_matrix)
 
-            if self.likelihood_mode == "emulator":
-                # Means: same D_H, D_M, D_V computation as scaling mode
-                means = torch.zeros(
-                    passed_ratio.shape[:-1] + (self.sigmas.shape[-1],), device=self.device
-                )
-                z_eff = self._mean_z_eff(passed_ratio)
-                means[:, :, self.DH_idx] = self.D_H_func(z_eff["DH_over_rs"], **parameters)
-                if self.include_D_M:
-                    means[:, :, self.DM_idx] = self.D_M_func(z_eff["DM_over_rs"], **parameters)
-                if self.include_D_V:
-                    means[:, :, self.DV_idx] = self.D_V_func(z_eff["DV_over_rs"], **parameters)
-                means = means.to(self.device)
+        # Scaling mode: the mean at desi_data's fixed z, and DESI's correlations with each
+        # sigma rescaled for the design's passed counts.
+        z_eff = {
+            quantity: torch.tensor(
+                self.desi_data[self.desi_data["quantity"] == quantity]["z"].to_list(),
+                device=self.device,
+            )
+            for quantity in ("DH_over_rs", "DM_over_rs", "DV_over_rs")
+        }
+        means = self._bao_means(parameters, z_eff)
+        rescaled_sigmas = torch.zeros(
+            passed_ratio.shape[:-1] + (self.sigmas.shape[-1],), device=self.device
+        )
+        rows = [self.DH_idx]
+        if self.include_D_M:
+            rows.append(self.DM_idx)
+        if self.include_D_V:
+            rows.append(self.DV_idx)
+        for idx in rows:
+            rescaled_sigmas[..., idx] = self.sigmas[idx] * self.sigma_scaling_factor(passed_ratio, idx)
 
-                # Covariance: from emulators (reuse the passed_ratio already computed above)
-                covariance_matrix = self._build_emulator_covariance(passed_ratio, parameters)
-                covariance_matrix = self._stabilize_covariance(covariance_matrix)
-                return pyro.sample(
-                    self.observation_labels[0], dist.MultivariateNormal(means, covariance_matrix)
-                )
-            else:
-                # Existing scaling code
-                means = torch.zeros(
-                    passed_ratio.shape[:-1] + (self.sigmas.shape[-1],), device=self.device
-                )
-                rescaled_sigmas = torch.zeros(
-                    passed_ratio.shape[:-1] + (self.sigmas.shape[-1],), device=self.device
-                )
-                z_eff = torch.tensor(
-                    self.desi_data[self.desi_data["quantity"] == "DH_over_rs"]["z"].to_list(),
-                    device=self.device,
-                )
-                means[:, :, self.DH_idx] = self.D_H_func(z_eff, **parameters)
-                rescaled_sigmas[:, :, self.DH_idx] = self.sigmas[
-                    self.DH_idx
-                ] * self.sigma_scaling_factor(passed_ratio, self.DH_idx)
-                if self.include_D_M:
-                    z_eff = torch.tensor(
-                        self.desi_data[self.desi_data["quantity"] == "DM_over_rs"]["z"].to_list(),
-                        device=self.device,
-                    )
-                    means[:, :, self.DM_idx] = self.D_M_func(z_eff, **parameters)
-                    rescaled_sigmas[:, :, self.DM_idx] = self.sigmas[
-                        self.DM_idx
-                    ] * self.sigma_scaling_factor(passed_ratio, self.DM_idx)
+        if self.include_D_V and self.include_D_M:
+            # convert correlation matrix to covariance matrix using rescaled sigmas
+            covariance_matrix = self.corr_matrix * (
+                rescaled_sigmas.unsqueeze(-1) * rescaled_sigmas.unsqueeze(-2)
+            )
+            return means, covariance_matrix
+        # only use D_H values for mean and covariance matrix
+        covariance_matrix = self.corr_matrix[self.DH_idx, self.DH_idx] * (
+            rescaled_sigmas[..., self.DH_idx].unsqueeze(-1)
+            * rescaled_sigmas[..., self.DH_idx].unsqueeze(-2)
+        )
+        return means[..., self.DH_idx], covariance_matrix
 
-                if self.include_D_V:
-                    z_eff = torch.tensor(
-                        self.desi_data[self.desi_data["quantity"] == "DV_over_rs"]["z"].to_list(),
-                        device=self.device,
-                    )
-                    means[:, :, self.DV_idx] = self.D_V_func(z_eff, **parameters)
-                    rescaled_sigmas[:, :, self.DV_idx] = self.sigmas[
-                        self.DV_idx
-                    ] * self.sigma_scaling_factor(passed_ratio, self.DV_idx)
+    def _bao_means(self, parameters, z_eff):
+        """D_H, D_M, D_V over r_d at ``z_eff`` ({quantity: z}), in desi_data row order.
 
-                # extract correlation matrix from DESI covariance matrix
-                if self.include_D_V and self.include_D_M:
-                    means = means.to(self.device)
-                    # convert correlation matrix to covariance matrix using rescaled sigmas
-                    covariance_matrix = self.corr_matrix * (
-                        rescaled_sigmas.unsqueeze(-1) * rescaled_sigmas.unsqueeze(-2)
-                    )
-                else:
-                    # only use D_H values for mean and covariance matrix
-                    means = means[:, :, self.DH_idx].to(self.device)
-                    covariance_matrix = self.corr_matrix[self.DH_idx, self.DH_idx] * (
-                        rescaled_sigmas[:, :, self.DH_idx].unsqueeze(-1)
-                        * rescaled_sigmas[:, :, self.DH_idx].unsqueeze(-2)
-                    )
-
-                return pyro.sample(
-                    self.observation_labels[0], dist.MultivariateNormal(means, covariance_matrix)
-                )
+        The batch is the broadcast of the parameters' and the redshifts' (a per-design z_eff
+        under ``vary_z_eff``), so a mean at fixed z carries no design axes.
+        """
+        pieces = [(self.DH_idx, self.D_H_func(z_eff["DH_over_rs"], **parameters))]
+        if self.include_D_M:
+            pieces.append((self.DM_idx, self.D_M_func(z_eff["DM_over_rs"], **parameters)))
+        if self.include_D_V:
+            pieces.append((self.DV_idx, self.D_V_func(z_eff["DV_over_rs"], **parameters)))
+        batch_shape = torch.broadcast_shapes(*(values.shape[:-1] for _, values in pieces))
+        means = torch.zeros(batch_shape + (self.sigmas.shape[-1],), device=self.device)
+        for idx, values in pieces:
+            means[..., idx] = values
+        return means
 
     def unnorm_lfunc(self, params, features, designs):
         parameters = {}

@@ -156,6 +156,21 @@ def snapshot_design_args_config(
     return design_args
 
 
+def save_design_array(artifacts_dir: str | Path, designs, design_args: dict | None) -> str:
+    """Freeze a run's design pool as ``designs.npy`` and point its ``design_args.yaml`` at it.
+
+    ``load_experiment`` then rebuilds exactly this pool from the run, whatever the design
+    YAML says later. ``designs`` is a (n_designs, n_dims) tensor; returns the array's path.
+    """
+    designs_path = f"{artifacts_dir}/{DESIGNS_FILENAME}"
+    np.save(designs_path, designs.cpu().detach().numpy())
+    design_args = dict(design_args or {})
+    design_args["input_path"] = designs_path
+    with open(f"{artifacts_dir}/design_args.yaml", "w") as f:
+        yaml.dump(design_args, f, default_flow_style=False, sort_keys=False)
+    return designs_path
+
+
 # ---------------------------------------------------------------------------
 # eig_data JSON discovery
 # ---------------------------------------------------------------------------

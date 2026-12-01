@@ -303,15 +303,17 @@ class CosmologyMixin:
         DTYPE = torch.float64
         dev = self.device
 
-        plate = _infer_plate_shape(dev, DTYPE, Om, Ok, w0, wa, hrdrag)
+        # Redshifts with batch axes of their own (one set per design) broadcast against theta's.
+        plate = torch.broadcast_shapes(
+            _infer_plate_shape(dev, DTYPE, Om, Ok, w0, wa, hrdrag),
+            torch.as_tensor(z_eff).shape[:-1],
+        )
 
         def to_plate1(x, default=None):
             if x is None:
                 x = default
             t = torch.as_tensor(x, device=dev, dtype=DTYPE)
-            if t.ndim == len(plate) + 1 and t.shape[-1] == 1 and list(t.shape[:-1]) == list(plate):
-                return t
-            return t.view(*([1] * len(plate)), 1).expand(plate + (1,))
+            return t.reshape(1).expand(plate + (1,)) if t.ndim == 0 else t.expand(plate + (1,))
 
         Om = to_plate1(Om)
         Ok = to_plate1(FIDUCIAL_PARAMS['Ok'] if Ok is None else Ok)
@@ -418,15 +420,17 @@ class CosmologyMixin:
         DTYPE = torch.float64
         dev = self.device
 
-        plate = _infer_plate_shape(dev, DTYPE, Om, Ok, w0, wa, hrdrag)
+        # Redshifts with batch axes of their own (one set per design) broadcast against theta's.
+        plate = torch.broadcast_shapes(
+            _infer_plate_shape(dev, DTYPE, Om, Ok, w0, wa, hrdrag),
+            torch.as_tensor(z_eff).shape[:-1],
+        )
 
         def to_plate1(x, default=None):
             if x is None:
                 x = default
             t = torch.as_tensor(x, device=dev, dtype=DTYPE)
-            if t.ndim == len(plate) + 1 and t.shape[-1] == 1 and list(t.shape[:-1]) == list(plate):
-                return t
-            return t.view(*([1] * len(plate)), 1).expand(plate + (1,))
+            return t.reshape(1).expand(plate + (1,)) if t.ndim == 0 else t.expand(plate + (1,))
 
         Om = to_plate1(Om)
         Ok = to_plate1(FIDUCIAL_PARAMS['Ok'] if Ok is None else Ok)
