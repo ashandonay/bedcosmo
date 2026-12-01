@@ -1,14 +1,21 @@
-"""Nested Monte Carlo EIG (bedcosmo.nmc) against a linear-Gaussian model with a closed-form EIG.
+"""Nested Monte Carlo EIG (bedcosmo.nmc) against linear-Gaussian models with a closed-form EIG.
 
 theta ~ N(0, I_2), y | theta, d ~ N(A(d) theta, s^2 I_3), so EIG(d) = 1/2 log det(I + A^T A / s^2).
+
+Design optimization uses an allocation model: theta_i ~ N(0, v_i) independently and
+y_i ~ N(theta_i, 1 / x_i), so EIG(x) = 1/2 sum log(1 + v_i x_i), maximized over a box with a fixed
+sum by water-filling.
 """
 
+import json
 import math
 
+import numpy as np
 import pytest
 import torch
+from scipy.optimize import minimize
 
-from bedcosmo.nmc import nmc_eig
+from bedcosmo.nmc import design_region, nmc_eig, optimize_designs, project_designs
 
 S = 0.5
 DESIGNS = torch.tensor([[0.2], [1.0], [2.5]], dtype=torch.float64)
@@ -91,3 +98,112 @@ def test_job_fails_without_cuda_unless_cpu_is_asked_for(monkeypatch):
     monkeypatch.delenv("SCRATCH", raising=False)
     with pytest.raises(KeyError, match="SCRATCH"):  # got past the device check
         nmc.main()
+
+
+PRIOR_VAR = torch.tensor([1.0, 2.0, 4.0], dtype=torch.float64)
+LOWER = torch.full((3,), 0.05, dtype=torch.float64)
+UPPER = torch.ones(3, dtype=torch.float64)
+
+
+def _allocation_prior(n):
+    theta = torch.randn(n, 3, dtype=torch.float64) * PRIOR_VAR.sqrt()
+    return {f"t{i}": theta[:, i : i + 1] for i in range(3)}
+
+
+def _allocation_likelihood(parameters, allocation):
+    mean = torch.cat([parameters[f"t{i}"] for i in range(3)], dim=-1)  # (n, 1, 3)
+    return mean, torch.diag_embed(1.0 / allocation)  # (1, D, 3, 3)
+
+
+@pytest.mark.parametrize("sum_lower, sum_upper", [(1.0, 1.0), (0.8, 1.2), (0.0, 0.5)])
+def test_projection_is_the_nearest_feasible_design(sum_lower, sum_upper):
+    rng = np.random.default_rng(0)
+    points = torch.tensor(rng.uniform(-0.5, 1.5, (20, 3)))
+    projected = project_designs(points, LOWER, UPPER, sum_lower, sum_upper)
+    bounds = list(zip(LOWER.tolist(), UPPER.tolist()))
+    sums = [
+        {"type": "ineq", "fun": lambda x: x.sum() - sum_lower},
+        {"type": "ineq", "fun": lambda x: sum_upper - x.sum()},
+    ]
+    for v, x in zip(points.numpy(), projected.numpy()):
+        ref = minimize(
+            lambda z, v=v: ((z - v) ** 2).sum(),
+            np.clip(v, 0.05, 1.0),
+            bounds=bounds,
+            constraints=sums,
+            method="SLSQP",
+            options={"ftol": 1e-14},
+        ).x
+        np.testing.assert_allclose(x, ref, atol=1e-6)
+
+
+def test_projection_leaves_feasible_designs_alone():
+    feasible = torch.tensor([[0.2, 0.3, 0.5], [0.05, 0.05, 0.9]], dtype=torch.float64)
+    torch.testing.assert_close(project_designs(feasible, LOWER, UPPER, 1.0, 1.0), feasible)
+
+
+def test_projection_rejects_an_empty_region():
+    with pytest.raises(ValueError, match="Empty design region"):
+        project_designs(torch.zeros(1, 3, dtype=torch.float64), LOWER, UPPER, 3.5, 4.0)
+
+
+def test_optimizer_finds_the_water_filling_allocation():
+    # Water level 1/(2 nu) with x_i = nu - 1/v_i on the free coordinates: x_0 sits on its lower
+    # bound, and x_1 + x_2 = 0.95 gives nu = 0.85.
+    optimum = torch.tensor([0.05, 0.35, 0.60], dtype=torch.float64)
+    starts = torch.tensor([[0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [1 / 3, 1 / 3, 1 / 3]])
+    torch.manual_seed(0)
+    designs, bound = optimize_designs(
+        _allocation_likelihood,
+        _allocation_prior,
+        starts.double(),
+        LOWER,
+        UPPER,
+        1.0,
+        1.0,
+        n_outer=4000,
+        n_inner=5000,
+        chunk_size=5000,
+    )
+    torch.testing.assert_close(designs, optimum.expand(3, 3), rtol=0, atol=0.03)
+    exact = 0.5 * torch.log1p(PRIOR_VAR * optimum).sum()
+    assert (bound - exact).abs().max() < 0.05
+
+
+DESIGN_ARGS = {
+    "labels": ["a", "b", "c"],
+    "lower": [0.05, 0.05, 0.05],
+    "upper": 1.0,
+    "sum_lower": 1.0,
+    "sum_upper": None,
+}
+
+
+def _provenance(tmp_path, **args):
+    path = tmp_path / "design_provenance.json"
+    path.write_text(json.dumps({"args": {**DESIGN_ARGS, **args}}))
+    return str(path)
+
+
+def test_design_region_broadcasts_scalar_bounds_and_opens_null_sums(tmp_path):
+    lower, upper, sum_lower, sum_upper = design_region(DESIGN_ARGS, str(tmp_path / "none"), "cpu")
+    torch.testing.assert_close(lower, LOWER)
+    torch.testing.assert_close(upper, UPPER)
+    assert (sum_lower, sum_upper) == (1.0, math.inf)
+
+
+def test_design_region_accepts_the_pool_it_was_drawn_from(tmp_path):
+    design_region(DESIGN_ARGS, _provenance(tmp_path, upper=[1.0, 1.0, 1.0]), "cpu")
+
+
+@pytest.mark.parametrize(
+    "field, value", [("lower", [0.05, 0.1, 0.05]), ("upper", 0.5), ("sum_lower", 0.9)]
+)
+def test_design_region_rejects_bounds_the_pool_was_not_drawn_from(tmp_path, field, value):
+    with pytest.raises(ValueError, match="differs from the pool"):
+        design_region(DESIGN_ARGS, _provenance(tmp_path, **{field: value}), "cpu")
+
+
+def test_design_region_needs_an_upper_bound(tmp_path):
+    with pytest.raises(ValueError, match="--optimize needs"):
+        design_region({**DESIGN_ARGS, "upper": None}, str(tmp_path / "none"), "cpu")
