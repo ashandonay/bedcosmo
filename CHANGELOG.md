@@ -57,6 +57,8 @@ Changes merged between 0.1.0 and this release were not recorded here.
   redshift array, and the likelihood's axes did not match bayesdesign's layout.
 - num_tracers tests that looked for emulator checkpoints under `$SCRATCH/bedcosmo/num_tracers/emulator/`
   now use tracer-forecast-emulator's data root, so 75 of them run instead of skipping.
+- `grid_calc --adaptive-features`, which raised a `TypeError` while building the num_visits
+  feature grid: the call passed `feature_errors=` to `_adaptive_axis`, whose parameter is `errors`.
 
 ## [0.1.0] - 2026-02-03
 

@@ -538,7 +538,7 @@ class GridCalculation:
                     print(f"  Feature grid {d}: [{lo:.1f}, {hi:.1f}] (adaptive)")
                     axes[f"y_{d}"] = self._adaptive_axis(
                         feature_values=feature_i.ravel(),
-                        feature_errors=err_i.ravel(),
+                        errors=err_i.ravel(),
                         lo=lo,
                         hi=hi,
                         n_pts=int(self.feature_pts),
