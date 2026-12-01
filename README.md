@@ -275,27 +275,39 @@ Then open `http://localhost:5000` in your browser.
 
 ## Adding a New Experiment
 
-1. Create a new directory: `my_experiment/`
+1. Write the experiment class in `src/bedcosmo/my_experiment/experiment.py`, subclassing `BaseExperiment` (and `CosmologyMixin` for cosmological distances). It defines the designs, the prior and `sample_parameters`, and the data model:
 
-2. Implement the experiment class in `my_experiment.py`:
 ```python
-class MyExperiment:
-    def __init__(self, cosmo_exp, design):
-        # Initialize cosmology and design
-        pass
+class MyExperiment(BaseExperiment):
+    def likelihood(self, parameters, designs):
+        """Gaussian data model: return (mean, covariance).
 
-    def likelihood(self, theta, design):
-        # Return log-likelihood
-        pass
+        parameters: {name: tensor}, sample_parameters-shaped, batch_theta + (1,)
+        designs:    tensor, batch_d + (n_design_dims,); the two batches broadcast.
+        Returns mean (..., n_data) and covariance (..., n_data, n_data). Keep only the
+        batch axes each output depends on: a covariance with no theta axes lets nmc
+        factor it once per design.
+        """
+
+    def pyro_model(self, designs):
+        batch_shape = designs.shape[:-1]
+        with pyro.plate_stack("plate", batch_shape):
+            parameters = self.sample_parameters(batch_shape)
+            mean, covariance = self.likelihood(parameters, designs)
+            return pyro.sample(self.observation_labels[0], dist.MultivariateNormal(mean, covariance))
 ```
 
-3. Create configuration files:
-   - `train_args.yaml` - Training parameters
-   - `models.yaml` - Cosmology model definitions
-   - `prior_args.yaml` - Prior distributions
-   - `design_args.yaml` - Design space
+   `likelihood` is the single definition of the model: `pyro_model` samples from it (training and flow eval), `unnorm_lfunc` evaluates it on bayesdesign grids (`grid_calc`), and `bedcosmo.nmc` scores it (`./submit.sh nmc`). Don't compute the mean or covariance anywhere else. Build `unnorm_lfunc` on it as `VariableRedshift` and `NumVisits` do, and test that broadcasting theta against designs matches evaluating each pair alone (see `tests/test_*_likelihood.py`).
 
-4. Train: `./submit.sh train my_experiment base`
+2. Register it in `util.init_experiment`.
+
+3. Create the configuration in `experiments/my_experiment/`:
+   - `train_args.yaml`, keyed by cosmology model
+   - `models.yaml`: parameter definitions and constraints
+   - `prior_args.yaml`: prior distributions
+   - `design_args.yaml`: design space
+
+4. Run it: `./submit.sh train my_experiment base`, or `./submit.sh nmc my_experiment base` for nested Monte Carlo EIG without a flow.
 
 ## Development
 

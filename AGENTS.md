@@ -10,6 +10,11 @@ bedcosmo is a Bayesian Experimental Design framework for cosmology and astronomi
 - Don't add tests whose only job is to assert that removed functionality is gone (e.g. `assert not hasattr(...)`). Cover the remaining behavior instead.
 - Report anything you couldn't verify, such as a job you didn't run, and say why.
 - Update the matching README when you change YAML fields, CLI flags or documented behavior.
+- Version every PR with [Semantic Versioning](https://semver.org): bump `version` in `pyproject.toml` and `__version__` in `src/bedcosmo/__init__.py` together, add a `CHANGELOG.md` entry for the new version (Keep a Changelog sections: Added, Changed, Deprecated, Removed, Fixed), and state the bump in the PR description.
+  - MAJOR: incompatible changes to the CLI, YAML fields, artifact formats (`eig_data`, checkpoints) or the public Python API. While the version is 0.x, these bump MINOR instead.
+  - MINOR: new features that keep existing configs and runs working.
+  - PATCH: bug fixes and internal changes with no new behavior.
+  - Record behavior changes that alter results of existing configs (a different prior draw, a different likelihood) under Changed, even when no interface changes.
 
 **Ask first**
 - Before submitting, cancelling, resuming or restarting jobs. They use GPU time or SLURM allocation and write to MLflow state. For quick checks, use `--debug` or `--local`.
