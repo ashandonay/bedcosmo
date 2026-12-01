@@ -54,12 +54,9 @@ A `prior_flow` key (absolute path to a trained flow checkpoint) replaces the uni
 
 The table lives outside the repository. Whether it exists on the machine running the job silently changes the likelihood. `variable_error.ipynb` in `notebooks/` shows how it was made.
 
-Two code paths always use the constant `sigma_D_H` / `sigma_D_M`, even when the table exists:
+`likelihood(parameters, z)` returns this mean and covariance; `pyro_model` samples from it, and so do the grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`). All three therefore score the same model, table included. With the table the covariance depends on theta; with constant errors it depends on the design alone, and NMC factors it once per design.
 
-- `sample_data(..., central=True)`
-- `unnorm_lfunc`, the likelihood used by the grid calculation. It also reads only the **first** design label, so grid EIG supports one redshift only.
-
-Keep this in mind when comparing flow and grid EIG.
+`sample_data(..., central=True)` still uses the constant `sigma_D_H` / `sigma_D_M`, even when the table exists.
 
 ## Cosmology Models (`models.yaml`)
 
@@ -84,6 +81,6 @@ Parameters a model leaves out are held at their fiducial values (`Ok = 0`, `w0 =
 ./submit.sh train variable_redshift base_w_wa --total-steps 50000
 ```
 
-For brute-force grid EIG, see "Grid EIG Calculation" in the top-level `README.md`. The one-redshift limit above applies.
+For brute-force grid EIG, see "Grid EIG Calculation" in the top-level `README.md`. `grid_calc` makes one feature axis per design label, so it covers D_H only (`include_D_M: false`), and it cannot infer the feature range for this experiment: pass `--feature-range y_z_1:LO,HI` spanning the predicted D_H/r_d over the prior and design range, plus a few sigma (with the table, sigma reaches ~8% of D_H at z = 0.1). The feature spacing must resolve the smallest sigma.
 
 `notebooks/` holds exploratory analyses: brute-force EIG (`brute_force.ipynb`), flow training diagnostics (`nf_train_analysis.ipynb`), and Gaussian-process variants (`gp_hubble_dist_*.ipynb`).

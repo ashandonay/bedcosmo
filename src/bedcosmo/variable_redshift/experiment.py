@@ -443,11 +443,14 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
 
             return D_H_error
         else:
+            # Constant errors depend on the design alone: shape them like z, not like the
+            # (theta x design) means, so the covariance carries no theta axes.
+            z_shape = torch.as_tensor(z).shape
             sigma_D_H_tensor = torch.as_tensor(self.sigma_D_H, device=self.device, dtype=D_H.dtype)
-            D_H_error = sigma_D_H_tensor.expand_as(D_H)
+            D_H_error = sigma_D_H_tensor.expand(z_shape)
             if self.include_D_M:
                 sigma_D_M_tensor = torch.as_tensor(self.sigma_D_M, device=self.device, dtype=D_M.dtype)
-                D_M_error = sigma_D_M_tensor.expand_as(D_M)
+                D_M_error = sigma_D_M_tensor.expand(z_shape)
                 return D_H_error, D_M_error
             return D_H_error
 
@@ -581,25 +584,35 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
         """
         with pyro.plate_stack("plate", z.shape[:-1]):
             parameters = self.sample_parameters(z.shape[:-1])
-            
-            # Compute mean predictions for all observations
-            D_H_mean = self.D_H_func(z, **parameters, **self.fixed_params)
-            if self.include_D_M:
-                D_M_mean = self.D_M_func(z, **parameters, **self.fixed_params)
-                D_H_error, D_M_error = self.error_func(z, D_H_mean, D_M_mean)
-                means_per_z = torch.cat([D_H_mean.unsqueeze(-1), D_M_mean.unsqueeze(-1)], dim=-1)
-                sigmas_per_z = torch.cat([D_H_error.unsqueeze(-1), D_M_error.unsqueeze(-1)], dim=-1)
-            else:
-                D_H_error = self.error_func(z, D_H_mean)
-                means_per_z = D_H_mean.unsqueeze(-1)
-                sigmas_per_z = D_H_error.unsqueeze(-1)
-
-            means = means_per_z.reshape(means_per_z.shape[:-2] + (-1,))
-            sigmas = sigmas_per_z.reshape(sigmas_per_z.shape[:-2] + (-1,))
-            covariance_matrix = torch.diag_embed(sigmas ** 2)
-            # Sample from MultivariateNormal
+            means, covariance_matrix = self.likelihood(parameters, z)
             return pyro.sample(self.observation_labels[0], dist.MultivariateNormal(means, covariance_matrix))
-                
+
+    def likelihood(self, parameters, z):
+        """Gaussian likelihood of the data vector: ``(mean, covariance)``.
+
+        ``parameters`` holds ``sample_parameters``-shaped tensors (batch_theta + (1,)) and ``z``
+        is batch_d + (n_redshifts,); the batches broadcast. The mean (D_H, then D_M, per
+        redshift) depends on both. The diagonal covariance depends on theta only with the
+        error table (fractional errors scale with the predicted distances); constant errors
+        give it the design's batch alone.
+
+        Returns:
+            mean (..., n_redshifts * obs_per_redshift) and covariance (..., n, n).
+        """
+        D_H_mean = self.D_H_func(z, **parameters, **self.fixed_params)
+        if self.include_D_M:
+            D_M_mean = self.D_M_func(z, **parameters, **self.fixed_params)
+            D_H_error, D_M_error = self.error_func(z, D_H_mean, D_M_mean)
+            means_per_z = torch.stack([D_H_mean, D_M_mean], dim=-1)
+            sigmas_per_z = torch.stack([D_H_error, D_M_error], dim=-1)
+        else:
+            means_per_z = D_H_mean.unsqueeze(-1)
+            sigmas_per_z = self.error_func(z, D_H_mean).unsqueeze(-1)
+
+        means = means_per_z.reshape(means_per_z.shape[:-2] + (-1,))
+        sigmas = sigmas_per_z.reshape(sigmas_per_z.shape[:-2] + (-1,))
+        return means, torch.diag_embed(sigmas ** 2)
+
 
     @profile_method
     def get_guide_samples(self, guide, context=None, num_samples=5000, params=None, transform_output=True):
@@ -741,81 +754,41 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
         param_samples_array = param_samples.cpu().numpy()
         
         return param_samples_array, y_np
+
     def unnorm_lfunc(self, params, features, designs):
-        """
-        Unnormalized likelihood function for BED bayesdesign package.
-        
-        This function computes the likelihood without normalization, compatible with
-        the BED bayesdesign package's brute force EIG calculations.
-        
-        Args:
-            params (Grid): Grid object containing cosmological parameters (Om, w0, wa, hrdrag, etc.)
-                          Must include all parameters required by the cosmology model
-            features (Grid): Grid object containing observed features (D_H, optionally D_M)
-            designs (Grid): Grid object containing design variables (redshift z)
-            
+        """Likelihood on bayesdesign grids for brute-force (grid_calc) EIG, from :meth:`likelihood`.
+
+        The grid therefore scores the same model as ``pyro_model``, including the error table's
+        fractional errors when it is present. Each grid's axis arrays come in that grid's own
+        layout, padded with trailing singleton axes when bayesdesign stacks the grids; they are
+        broadcast to the grid's shape and flattened. Features are the data vector, in
+        ``features.names`` order.
+
         Returns:
-            np.ndarray: Unnormalized likelihood values over the parameter grid
-            
-        Example:
-            For base model (Om, hrdrag):
-                params = Grid(Om=np.linspace(0.2, 0.4, 50), 
-                             hrdrag=np.linspace(80, 120, 50))
+            Array of shape ``features.shape + designs.shape + params.shape``.
         """
-        # Verify required parameters are present
-        required_params = self.cosmo_params
-        missing_params = [p for p in required_params if p not in params.names]
-        if missing_params:
-            raise ValueError(
-                f"Missing required parameters: {missing_params}\n"
-                f"Model '{self.cosmo_model}' requires: {required_params}\n"
-                f"Got params with: {list(params.names)}\n"
-                f"Please create Grid with all required parameters."
-            )
-        
-        # Extract parameters and convert to tensors with proper shape for D_H_func
-        # Grid values need .unsqueeze(-1) to have shape (..., 1) for plate broadcasting
-        parameters = {}
-        for key in params.names:
-            param_array = torch.tensor(np.asarray(getattr(params, key)), device=self.device, dtype=torch.float64)
-            # Add trailing dimension for plate system
-            parameters[key] = param_array.unsqueeze(-1)
-        
-        # Extract redshift from designs using the configured design label.
-        if len(self.design_labels) == 0:
-            raise ValueError("Experiment has no design_labels configured.")
-        design_axis = str(self.design_labels[0])
-        if design_axis not in designs.names:
-            raise ValueError(
-                f"Design axis '{design_axis}' not found in grid names {list(designs.names)}."
-            )
-        z_array = torch.tensor(np.asarray(getattr(designs, design_axis)), device=self.device, dtype=torch.float64)
-        # z also needs proper shape for broadcasting
-        z = z_array.unsqueeze(-1)
+        def flat(grid, name):
+            values = np.asarray(getattr(grid, name))
+            values = values.reshape(values.shape[:len(grid.shape)])  # drop GridStack padding
+            return torch.as_tensor(np.broadcast_to(values, grid.shape).ravel(), device=self.device,
+                                   dtype=torch.float64)
 
-        # Compute D_H mean and likelihood
-        D_H_mean = self.D_H_func(z, **parameters, **self.fixed_params)
+        missing = [p for p in self.cosmo_params if p not in params.names]
+        if missing:
+            raise ValueError(f"Parameter grid lacks {missing}; model '{self.cosmo_model}' needs "
+                             f"{self.cosmo_params}, grid has {list(params.names)}.")
+        if len(features.names) != self.observation_dim:
+            raise ValueError(f"Feature grid has {len(features.names)} axes {list(features.names)} for "
+                             f"a data vector of {self.observation_dim}.")
+        parameters = {k: flat(params, k)[None, :, None] for k in self.cosmo_params}  # (1, nP, 1)
+        z = torch.stack([flat(designs, str(d)) for d in self.design_labels], dim=-1)  # (nD, n_z)
+        y = torch.stack([flat(features, name) for name in features.names], dim=-1)  # (nX, n_obs)
 
-        # Extract feature values (convert to jnp for comparison)
-        D_H_obs = jnp.asarray(getattr(features, features.names[0]))
-        D_H_diff = D_H_obs - jnp.asarray(D_H_mean.cpu().numpy())
-        likelihood = jnp.exp(-0.5 * (D_H_diff / self.sigma_D_H) ** 2)
-
-        # If including D_M, add its contribution
-        if self.include_D_M:
-            D_M_mean = self.D_M_func(z, **parameters, **self.fixed_params)
-            D_M_obs = jnp.asarray(getattr(features, features.names[1]))
-            D_M_diff = D_M_obs - jnp.asarray(D_M_mean.cpu().numpy())
-            D_M_likelihood = jnp.exp(-0.5 * (D_M_diff / self.sigma_D_M) ** 2)
-            likelihood = likelihood * D_M_likelihood
-        if (
-            getattr(params, "_stack_offset", 0) == 0
-            and getattr(features, "_stack_offset", 0) == 0
-            and getattr(designs, "_stack_offset", 0) == 0
-        ):
-            param_shape = tuple(params.shape)
-            likelihood = jnp.asarray(likelihood, dtype=jnp.float64)
-            if likelihood.shape != param_shape and likelihood.size == int(np.prod(param_shape)):
-                likelihood = likelihood.reshape(param_shape)
-
-        return likelihood
+        mean, covariance = self.likelihood(parameters, z[:, None])  # (nD, nP, n), (.., nP|1, n, n)
+        L_inv = torch.linalg.inv(torch.linalg.cholesky(covariance))
+        log_det = torch.diagonal(L_inv, dim1=-2, dim2=-1).log().sum(-1)  # -log|L|
+        white = torch.einsum("dpij,xdpj->xdpi", L_inv.expand(mean.shape + mean.shape[-1:]),
+                             y[:, None, None, :] - mean[None])
+        likelihood = torch.exp(-0.5 * white.pow(2).sum(-1) + log_det)  # (nX, nD, nP)
+        shape = tuple(features.shape) + tuple(designs.shape) + tuple(params.shape)
+        return jnp.asarray(likelihood.reshape(shape).cpu().numpy())

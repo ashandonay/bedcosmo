@@ -364,7 +364,7 @@ The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`,
 | `--chunk-size` | Inner draws per prior call and likelihood evaluation; divides `--n-inner` | 10000 |
 | `--exclude-nominal` | Leave the nominal design out of the pool, as in eval | off |
 
-Only num_tracers implements `likelihood` so far. NMC needs the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow.
+num_tracers and variable_redshift implement `likelihood`. NMC needs the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow.
 
 ## Grid EIG Calculation
 
