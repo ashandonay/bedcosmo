@@ -1375,6 +1375,11 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             rows = self.sed_prior.sample_batch(n)
             return self._prior_rows_to_param_dict(rows, sample_shape)
 
+        if use_prior_flow and self.prior_flow is not None:
+            # The flow is a prior on z alone (sequential design), as in pyro_model.
+            z = self._sample_prior_flow_cache(sample_shape).squeeze(-1)
+            return {"z": pyro.sample("z", dist.Delta(z)).unsqueeze(-1)}
+
         if prior is None:
             prior = self.prior
 
@@ -1566,6 +1571,40 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         errors = torch.tensor(mag_err, device=self.device, dtype=torch.float64)
         return torch.clamp(errors, min=1e-6)
 
+    def _model_magnitudes(self, parameters):
+        """Model AB magnitudes (..., num_filters) for ``sample_parameters``-shaped parameters.
+
+        Empirical: the template mixture decoded from the prior's feature rows (names in
+        ``sed_prior.feature_names``). Otherwise a blackbody at ``z`` with optional ``T`` and
+        ``M_ref``.
+        """
+        if self.cosmo_model == "empirical":
+            values = torch.broadcast_tensors(*(parameters[n] for n in self.sed_prior.feature_names))
+            rows = torch.cat(values, dim=-1)                       # batch + (n_features,)
+            a, log_s, z = self._empirical_rows_to_physical(
+                rows.reshape(-1, rows.shape[-1]), tuple(rows.shape[:-1]))
+            flux_aa = self._observed_spectral_flux(z, a=a, log_s=log_s)
+        else:
+            sed = {k: parameters[k].squeeze(-1) for k in ("T", "M_ref") if k in parameters}
+            flux_aa = self._observed_spectral_flux(parameters["z"].squeeze(-1), **sed)
+        return self._calculate_magnitudes(flux_aa)
+
+    def likelihood(self, parameters, nvisits):
+        """Gaussian likelihood of the magnitudes: ``(mean, covariance)``.
+
+        ``parameters`` holds ``sample_parameters``-shaped tensors (batch_theta + (1,)) and
+        ``nvisits`` is batch_d + (num_filters,); the batches broadcast. The mean depends on
+        theta alone; the diagonal covariance on both, since the photometric errors follow the
+        source's brightness and the visits.
+
+        Returns:
+            mean (..., num_filters) and covariance (..., num_filters, num_filters).
+        """
+        means = self._model_magnitudes(parameters)
+        sigmas = self._magnitude_errors(means, torch.as_tensor(nvisits, dtype=torch.float64,
+                                                               device=self.device))
+        return means, torch.diag_embed(sigmas**2)
+
     @profile_method
     def pyro_model(self, nvisits):
         nvisits = torch.as_tensor(nvisits, dtype=torch.float64, device=self.device)
@@ -1579,32 +1618,20 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         if self.cosmo_model == "empirical" and self.sed_prior is not None:
             n = int(np.prod(batch_shape))
             rows = self.sed_prior.sample_batch(n)
-            params = self._prior_rows_to_param_dict(rows, batch_shape)
-            for name, val in params.items():
+            parameters = self._prior_rows_to_param_dict(rows, batch_shape)
+            for name, val in parameters.items():
                 pyro.sample(name, dist.Delta(val.squeeze(-1)).to_event(0))
-            a, log_s, z = self._empirical_rows_to_physical(rows, batch_shape)
-            flux_aa = self._observed_spectral_flux(z, a=a, log_s=log_s)
-            means = self._calculate_magnitudes(flux_aa)
         elif hasattr(self, "prior_flow") and self.prior_flow is not None:
             samples = self._sample_prior_flow_cache(batch_shape)
-            z = samples.squeeze(-1)
-            z = pyro.sample("z", dist.Delta(z))
-            flux_aa = self._observed_spectral_flux(z)
-            means = self._calculate_magnitudes(flux_aa)
+            z = pyro.sample("z", dist.Delta(samples.squeeze(-1)))
+            parameters = {"z": z.unsqueeze(-1)}
         else:
-            z_dist = self.prior["z"].expand(batch_shape).to_event(0)
-            z = pyro.sample("z", z_dist)
-            sed_kwargs = {}
-            if "T" in self.prior:
-                T_dist = self.prior["T"].expand(batch_shape).to_event(0)
-                sed_kwargs["T"] = pyro.sample("T", T_dist)
-            if "M_ref" in self.prior:
-                M_dist = self.prior["M_ref"].expand(batch_shape).to_event(0)
-                sed_kwargs["M_ref"] = pyro.sample("M_ref", M_dist)
-            flux_aa = self._observed_spectral_flux(z, **sed_kwargs)
-            means = self._calculate_magnitudes(flux_aa)
-        sigmas = self._magnitude_errors(means, nvisits)
-        covariance = torch.diag_embed(sigmas**2)
+            parameters = {}
+            for name in ("z", "T", "M_ref"):
+                if name in self.prior:
+                    value = pyro.sample(name, self.prior[name].expand(batch_shape).to_event(0))
+                    parameters[name] = value.unsqueeze(-1)
+        means, covariance = self.likelihood(parameters, nvisits)
         return pyro.sample(self.observation_labels[0], dist.MultivariateNormal(means, covariance))
 
     @profile_method
@@ -1654,98 +1681,35 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         return np.stack(param_samples_list, axis=0), y_np
     @profile_method
     def unnorm_lfunc(self, params, features, designs):
-        """
-        Unnormalized likelihood compatible with bed.bayesdesign brute-force routines.
-        """
+        """Likelihood on bayesdesign grids for brute-force (grid_calc) EIG, from :meth:`likelihood`.
 
-        def _grid_array(grid, name):
-            """Get axis values without GridStack trailing singleton pad dimensions."""
+        Each grid's axis arrays come in that grid's own layout, padded with trailing singleton
+        axes when bayesdesign stacks the grids; they are broadcast to the grid's shape and
+        flattened. Features are the magnitudes ``y_<band>`` and designs the visits ``<band>``,
+        both in ``design_labels`` order. The log-likelihood is shifted by its global maximum
+        before exponentiating, which bayesdesign's per-(design, theta) normalization undoes.
+
+        Returns:
+            Array of shape ``features.shape + designs.shape + params.shape``.
+        """
+        def flat(grid, name):
             if name not in grid.names:
                 raise ValueError(f"Axis '{name}' not found in grid names {list(grid.names)}.")
-            values = jnp.asarray(getattr(grid, name), dtype=jnp.float64)
-            grid_ndim = len(grid.shape)
-            if values.ndim > grid_ndim:
-                values = values.reshape(values.shape[:grid_ndim])
-            return values
+            values = np.asarray(getattr(grid, name))
+            values = values.reshape(values.shape[:len(grid.shape)])  # drop GridStack padding
+            return torch.as_tensor(np.broadcast_to(values, grid.shape).ravel(), device=self.device,
+                                   dtype=torch.float64)
 
-        # Parameter grid: z (always present), optionally T and M_ref. Final
-        # P shape is the joint broadcast of all parameter axes.
-        grid_names = list(getattr(params, "names", []))
-        axis_names = ["z"] + [name for name in ("T", "M_ref") if name in grid_names]
-        axes = jnp.broadcast_arrays(*[_grid_array(params, name) for name in axis_names])
-        z_shape = axes[0].shape
-        sed_kwargs = {
-            name: torch.as_tensor(np.asarray(axis), device=self.device, dtype=torch.float64)
-            for name, axis in zip(axis_names[1:], axes[1:])
-        }
-        z_tensor = torch.as_tensor(np.asarray(axes[0]), device=self.device, dtype=torch.float64)
-        flux_aa = self._observed_spectral_flux(z_tensor, **sed_kwargs)
-        mags_model = jnp.asarray(self._calculate_magnitudes(flux_aa).detach().cpu().numpy())
-        # mags_model shape: P + (num_filters,)
+        parameters = {k: flat(params, k)[None, :, None] for k in self.cosmo_params}  # (1, nP, 1)
+        nvisits = torch.stack([flat(designs, str(b)) for b in self.design_labels], dim=-1)
+        y = torch.stack([flat(features, f"y_{b}") for b in self.design_labels], dim=-1)  # (nX, F)
 
-        # Feature grid (magnitudes): broadcast per-filter axes to a common feature shape X
-        feature_axes = [_grid_array(features, f"y_{band}") for band in self.design_labels]
-        feature_axes = jnp.broadcast_arrays(*feature_axes)
-        feature_obs = jnp.stack(feature_axes, axis=-1)
-        feature_shape = feature_obs.shape[:-1]
-        # features_obs shape: X + (num_filters,)
-
-        # Design grid (visits): broadcast per-filter axes to common design shape D
-        design_axes = [_grid_array(designs, str(band)) for band in self.design_labels]
-        design_axes = jnp.broadcast_arrays(*design_axes)
-        nvisits = jnp.stack(design_axes, axis=-1)
-        design_shape = nvisits.shape[:-1]
-        # nvisits shape: D + (num_filters,)
-
-        # Magnitude errors depend on model magnitudes and design only (not on observed features).
-        # Arrange as D + P + (num_filters,) so final output ordering is X + D + P.
-        mags_for_sigma = mags_model.reshape(
-            (1,) * len(design_shape) + z_shape + (self.num_filters,)
-        )
-        nvisits_for_sigma = nvisits.reshape(
-            design_shape + (1,) * len(z_shape) + (self.num_filters,)
-        )
-        sigmas = jnp.asarray(
-            self._magnitude_errors(
-                torch.as_tensor(
-                    np.asarray(mags_for_sigma), device=self.device, dtype=torch.float64
-                ),
-                torch.as_tensor(
-                    np.asarray(nvisits_for_sigma), device=self.device, dtype=torch.float64
-                ),
-            )
-            .detach()
-            .cpu()
-            .numpy()
-        )
-        # sigmas shape: D + P + (num_filters,)
-
-        # Build full broadcasted shapes for likelihood: X + D + P + (num_filters,)
-        feature_obs_full = feature_obs.reshape(
-            feature_shape + (1,) * len(design_shape) + (1,) * len(z_shape) + (self.num_filters,)
-        )
-        mags_full = mags_model.reshape(
-            (1,) * len(feature_shape) + (1,) * len(design_shape) + z_shape + (self.num_filters,)
-        )
-        sigma_full = sigmas.reshape(
-            (1,) * len(feature_shape) + design_shape + z_shape + (self.num_filters,)
-        )
-
-        diff = (feature_obs_full - mags_full) / sigma_full
-        log_likelihood = -0.5 * jnp.sum(diff**2, axis=-1) - jnp.sum(jnp.log(sigma_full), axis=-1)
-
-        # Stabilize exponentiation by subtracting the global max.
-        # This preserves relative P(y|z,d) across all parameters/features.
-        log_likelihood = log_likelihood - jnp.max(log_likelihood)
-
-        likelihood = jnp.exp(log_likelihood)
-        # likelihood shape: X + D + P
-        if (
-            getattr(params, "_stack_offset", 0) == 0
-            and getattr(features, "_stack_offset", 0) == 0
-            and getattr(designs, "_stack_offset", 0) == 0
-        ):
-            param_shape = tuple(params.shape)
-            if likelihood.shape != param_shape and likelihood.size == int(np.prod(param_shape)):
-                likelihood = likelihood.reshape(param_shape)
-        return likelihood
+        mean, covariance = self.likelihood(parameters, nvisits[:, None])  # (.., nP, F), (nD, nP, F, F)
+        L_inv = torch.linalg.inv(torch.linalg.cholesky(covariance))
+        log_det = torch.diagonal(L_inv, dim1=-2, dim2=-1).log().sum(-1)  # -log|L|
+        mean = mean.expand(L_inv.shape[:-1])
+        white = torch.einsum("dpij,xdpj->xdpi", L_inv, y[:, None, None, :] - mean[None])
+        log_likelihood = -0.5 * white.pow(2).sum(-1) + log_det  # (nX, nD, nP)
+        likelihood = torch.exp(log_likelihood - log_likelihood.max())
+        shape = tuple(features.shape) + tuple(designs.shape) + tuple(params.shape)
+        return jnp.asarray(likelihood.reshape(shape).cpu().numpy())
