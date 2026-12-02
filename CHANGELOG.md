@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.2.1] - 2026-12-01
+
+### Changed
+
+- **EIG prior term for a `transform_input=True` prior flow under a `transform_input=False` run.**
+  Since fb137a3 (0.1.x) the prior flow was scored at raw theta and its Jacobian was dropped, because
+  `params_to_unconstrained` and `_bijector_param_names` short-circuited on the *current* experiment's
+  `transform_input` even when given the prior flow's bijector. The prior flow is now scored at
+  `T_pf(theta)` with `+ log|dT_pf/dtheta|`, as before fb137a3. Runs with that combination get a
+  different prior entropy, and therefore different EIG. Other combinations are unchanged.
+
+### Fixed
+
+- `params_to_unconstrained` / `params_from_unconstrained` apply an explicitly passed `bijector_class`
+  regardless of `transform_input`. The default (`param_bijector`) is still the identity when
+  `transform_input=False`, and num_tracers `get_nominal_samples` keeps its `desi_bijector` transform
+  gated on `transform_input`, so its output is unchanged.
+- Quick-suite tests out of date with the code: the coverage-diagnostic fixtures now carry `targetid`
+  and `coverage_kind` (and `export_wave_rest_aa` for a saved build) and assert the current LSST demand
+  curves. The `get_prior_samples` prior-flow mock now returns one sample per context row, matching
+  direct sampling since f1d9e2f.
+
 ## [0.2.0] - 2026-11-30
 
 Changes merged between 0.1.0 and this release were not recorded here.

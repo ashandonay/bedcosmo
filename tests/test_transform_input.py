@@ -143,6 +143,16 @@ class TestTransformDisabled:
         stub.params_to_unconstrained(torch.rand(3, 1))
         stub.params_from_unconstrained(torch.randn(3, 1))
 
+    def test_explicit_bijector_still_applies(self):
+        """A prior flow's own bijector transforms even when this experiment's input is raw."""
+        prior = {"a": dist.Uniform(torch.tensor(0.0), torch.tensor(1.0))}
+        bijector = _make_stub_with_bijector(prior).param_bijector
+        stub = _Stub(prior)
+        x = torch.tensor([[0.25], [0.75]], dtype=torch.float64)
+        y = stub.params_to_unconstrained(x, bijector_class=bijector)
+        assert torch.allclose(y, bijector.prior_to_gaussian(x, "a"))
+        assert torch.allclose(stub.params_from_unconstrained(y, bijector_class=bijector), x, atol=1e-3)
+
 
 # ============================================================================
 # Round-trip + shape behavior with transform_input=True.

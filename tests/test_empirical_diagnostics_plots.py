@@ -42,8 +42,14 @@ def test_coverage_matches_saved_training_split(tmp_path):
     train = np.random.default_rng(42).permutation(3)[:2]
     counts = (np.isfinite(weights) & (weights > 0))[train].sum(axis=0)
     matrix = tmp_path / "matrix.npz"
-    np.savez(matrix, wave_rest_aa=wave, relative_ivar=weights, redshift=[0.2, 0.5, 1.0])
-    np.savez(tmp_path / "desi_basis.npz", wave_rest_aa=wave[1:], wavelength_contributors=counts)
+    np.savez(
+        matrix, wave_rest_aa=wave, relative_ivar=weights, redshift=[0.2, 0.5, 1.0],
+        targetid=np.arange(3), coverage_kind="measured",
+    )
+    np.savez(
+        tmp_path / "desi_basis.npz", wave_rest_aa=wave[1:], wavelength_contributors=counts,
+        export_wave_rest_aa=wave,
+    )
     (tmp_path / "build_provenance.json").write_text(
         json.dumps(
             {
@@ -56,7 +62,10 @@ def test_coverage_matches_saved_training_split(tmp_path):
     fig = plot_coverage(matrix, tmp_path, 2)
     np.testing.assert_array_equal(fig.axes[1].lines[1].get_ydata(), counts)
     plt.close(fig)
-    np.savez(tmp_path / "desi_basis.npz", wave_rest_aa=wave[1:], wavelength_contributors=counts + 1)
+    np.savez(
+        tmp_path / "desi_basis.npz", wave_rest_aa=wave[1:], wavelength_contributors=counts + 1,
+        export_wave_rest_aa=wave,
+    )
     with pytest.raises(ValueError, match="does not match"):
         plot_coverage(matrix, tmp_path)
 
@@ -65,7 +74,10 @@ def test_coverage_reads_data_without_a_prior_build(tmp_path, monkeypatch):
     wave = np.array([1300.0, 1390.0, 9120.0])
     weights = np.tile([0.0, 1.0, 1.0], (150, 1))
     matrix = tmp_path / "matrix.npz"
-    np.savez(matrix, wave_rest_aa=wave, relative_ivar=weights, redshift=np.linspace(0.2, 1.0, 150))
+    np.savez(
+        matrix, wave_rest_aa=wave, relative_ivar=weights, redshift=np.linspace(0.2, 1.0, 150),
+        targetid=np.arange(150), coverage_kind="measured",
+    )
     fig = plot_coverage(matrix, redshift_bins=2)
     np.testing.assert_array_equal(fig.axes[1].lines[0].get_ydata(), [0, 150, 150])
     np.testing.assert_array_equal(fig.axes[1].lines[1].get_ydata(), [0, 105, 105])
@@ -73,9 +85,11 @@ def test_coverage_reads_data_without_a_prior_build(tmp_path, monkeypatch):
     np.testing.assert_array_equal(fig.axes[1].lines[3].get_xdata(), [1390, 1390])
     np.testing.assert_array_equal(fig.axes[1].lines[4].get_xdata(), [9120, 9120])
     assert fig.axes[0].get_ylim() == (0.2, 1.0)
-    _, _, lo, hi = lsst_support_limits(1390.0, 9120.0)
-    np.testing.assert_allclose(fig.axes[0].lines[4].get_ydata(), [lo, lo])
-    np.testing.assert_allclose(fig.axes[0].lines[5].get_ydata(), [hi, hi])
+    blue, red, _, _ = lsst_support_limits(1390.0, 9120.0)
+    for line, edge in zip(fig.axes[0].lines[:2], (blue, red)):
+        np.testing.assert_allclose(line.get_xdata() * (1 + line.get_ydata()), edge)
+    np.testing.assert_array_equal(fig.axes[0].lines[2].get_ydata(), [0.2, 0.2])
+    np.testing.assert_array_equal(fig.axes[0].lines[3].get_ydata(), [1.0, 1.0])
     plt.close(fig)
     output = tmp_path / "coverage.png"
     main(["coverage", "--training-matrix", str(matrix), "--output", str(output)])

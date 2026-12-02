@@ -558,9 +558,11 @@ class BaseExperiment(ABC):
         return self.central_params.get(name, default)
 
     def _bijector_param_names(self) -> set[str]:
-        """Parameters that use marginal CDF bijector (per-dimension, not joint transform block)."""
-        if not getattr(self, "transform_input", False):
-            return set()
+        """Parameters that use marginal CDF bijector (per-dimension, not joint transform block).
+
+        Not gated on transform_input: callers decide whether a bijector applies
+        (the prior flow's applies even when this experiment's does not).
+        """
         if self._uses_joint_transform():
             joint_transform = set(self._joint_transform_param_names())
             return set(self.cosmo_params) - joint_transform
@@ -610,20 +612,22 @@ class BaseExperiment(ABC):
 
         Args:
             params: Parameter tensor with shape (..., D)
-            bijector_class: Optional bijector to use (defaults to self.param_bijector)
+            bijector_class: Optional bijector to use. Defaults to self.param_bijector,
+                or the identity when transform_input is False.
 
         Returns:
             Unconstrained parameter tensor with same shape
         """
-        if not getattr(self, "transform_input", False):
-            return params
+        # An explicit bijector (e.g. the prior flow's) applies regardless of
+        # this experiment's own transform_input.
+        if bijector_class is None:
+            if not getattr(self, "transform_input", False):
+                return params
+            bijector_class = self.param_bijector
 
         D = len(self.cosmo_params)
         assert params.shape[-1] == D, f"Expected last dim {D}, got {params.shape[-1]}"
         y = params.clone()
-
-        if bijector_class is None:
-            bijector_class = self.param_bijector
 
         if bijector_class.uses_joint_gaussianizer():
             y = bijector_class.prior_to_gaussian_joint(params)
@@ -664,20 +668,22 @@ class BaseExperiment(ABC):
 
         Args:
             y: Unconstrained parameter tensor with shape (..., D)
-            bijector_class: Optional bijector to use (defaults to self.param_bijector)
+            bijector_class: Optional bijector to use. Defaults to self.param_bijector,
+                or the identity when transform_input is False.
 
         Returns:
             Physical parameter tensor with same shape
         """
-        if not getattr(self, "transform_input", False):
-            return y
+        # An explicit bijector (e.g. the prior flow's) applies regardless of
+        # this experiment's own transform_input.
+        if bijector_class is None:
+            if not getattr(self, "transform_input", False):
+                return y
+            bijector_class = self.param_bijector
 
         D = len(self.cosmo_params)
         assert y.shape[-1] == D, f"Expected last dim {D}, got {y.shape[-1]}"
         x = y.clone()
-
-        if bijector_class is None:
-            bijector_class = self.param_bijector
 
         if bijector_class.uses_joint_gaussianizer():
             x = bijector_class.gaussian_to_prior_joint(y)

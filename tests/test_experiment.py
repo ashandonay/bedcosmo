@@ -203,11 +203,12 @@ class TestGetPriorSamplesWithPriorFlow:
         params = [f"p{i}" for i in range(n_params)]
         labels = [f"P_{i}" for i in range(n_params)]
 
-        # Create a mock flow that returns uniform samples
-        mock_flow = Mock()
-        mock_dist = Mock()
-        mock_dist.sample.return_value = torch.rand(10000, n_params)
-        mock_flow.return_value = mock_dist
+        # Mock flow: one uniform sample per context row, like a real conditional flow
+        mock_flow = Mock(
+            side_effect=lambda context: Mock(
+                sample=Mock(return_value=torch.rand(context.shape[0], n_params))
+            )
+        )
 
         exp = StubExperiment(
             params, labels,
