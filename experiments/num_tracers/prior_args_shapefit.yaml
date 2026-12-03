@@ -60,6 +60,28 @@ parameters:
       upper: 1.09
     latex: "n_s"
 
+  # Dark energy equation of state today (base_w_wa only)
+  w0:
+    distribution:
+      type: "uniform"
+      lower: -3.0
+      upper: 1.0
+    plot:
+      lower: -1.3
+      upper: 0.1
+    latex: "w_0"
+
+  # Evolution of the dark energy equation of state (base_w_wa only)
+  wa:
+    distribution:
+      type: "uniform"
+      lower: -3.0
+      upper: 2.0
+    plot:
+      lower: -3.0
+      upper: 1.2
+    latex: "w_a"
+
 # Parameter constraints
 constraints:
   # Derived Omega_m = (omega_cdm + omega_b + omega_nu) / h^2 must lie in the emulators'
@@ -70,3 +92,10 @@ constraints:
     bounds:
       lower: 0.01
       upper: 0.99
+
+  # w0 + wa < 0 (matter domination at high z), as the base_w_wa emulators' training
+  # generator imposes (tracer_forecast_emulator shapefit/core.py CONSTRAINTS).
+  high_z_matter_dom:
+    affected_parameters: ["w0", "wa"]
+    bounds:
+      upper: 0

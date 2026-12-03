@@ -30,3 +30,8 @@ shapefit:
     parameters: ["omega_cdm", "omega_b", "h", "ln10A_s", "n_s"]
     latex_labels: ["\\omega_{cdm}", "\\omega_b", "h", "\\ln(10^{10} A_s)", "n_s"]
     constraints: ["omega_m_domain"]
+
+  base_w_wa:
+    parameters: ["omega_cdm", "omega_b", "h", "ln10A_s", "n_s", "w0", "wa"]
+    latex_labels: ["\\omega_{cdm}", "\\omega_b", "h", "\\ln(10^{10} A_s)", "n_s", "w_0", "w_a"]
+    constraints: ["omega_m_domain", "high_z_matter_dom"]

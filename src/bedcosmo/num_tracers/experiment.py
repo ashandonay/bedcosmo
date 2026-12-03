@@ -1468,13 +1468,15 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         [lower, upper] (tracer_forecast_emulator shapefit/core.py _check_omega_m; ~62% of the
         raw prior box), so the emulators are only valid inside it. The
         ``omega_m_domain`` constraint carries those bounds; rejected rows are redrawn
-        jointly from the prior until every row is inside. The other parameters are
-        independent.
+        jointly from the prior until every row is inside. Under ``high_z_matter_dom``
+        (base_w_wa) the (w0, wa) pair is uniform on w0 + wa < 0, as in the BAO models and
+        the emulators' training generator. The other parameters are independent.
 
         Accepted draws have density prior(theta) * 1[in domain] / P(accept). Each coupled
         site records its marginal prior log-density, and omega_cdm also carries
         -log P(accept), so the trace's summed prior log-prob (and hence H_prior) is exact;
-        a plain Delta would score 0 (see PresampledPrior).
+        a plain Delta would score 0 (see PresampledPrior). The (w0, wa) pair records its
+        uniform density once, on w0.
         """
         if prior is not self.prior:
             raise ValueError(
@@ -1489,15 +1491,23 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 break
             for name in coupled:
                 draws[name] = torch.where(reject, prior[name].sample(shape), draws[name])
+        log_densities = {name: prior[name].log_prob(draws[name]) for name in coupled}
+        log_densities[coupled[0]] = log_densities[coupled[0]] - self._omega_m_log_acceptance
+
+        if "high_z_matter_dom" in self.param_constraints:
+            w0wa = ConstrainedUniform2D(
+                {"w0": prior["w0"], "wa": prior["wa"]},
+                **self.param_constraints["high_z_matter_dom"]["bounds"])
+            w0wa_samples = w0wa.sample(shape)
+            draws["w0"], draws["wa"] = w0wa_samples[..., 0], w0wa_samples[..., 1]
+            log_densities["w0"] = -math.log(float(w0wa.areas.sum()))
+            log_densities["wa"] = 0.0
 
         parameters = {}
         for name in prior:
-            if name in coupled:
-                log_density = prior[name].log_prob(draws[name])
-                if name == coupled[0]:
-                    log_density = log_density - self._omega_m_log_acceptance
+            if name in draws:
                 parameters[name] = pyro.sample(
-                    name, PresampledPrior(draws[name], log_density=log_density)).unsqueeze(-1)
+                    name, PresampledPrior(draws[name], log_density=log_densities[name])).unsqueeze(-1)
             else:
                 parameters[name] = pyro.sample(name, prior[name]).unsqueeze(-1)
         return parameters
@@ -2507,12 +2517,16 @@ class NumTracers(BaseExperiment, CosmologyMixin):
     # DESI template fiducial (AbacusSummit c000): tracer_forecast_emulator shapefit/core.py
     # FIDUCIAL_SAMPLE, the cosmology the mean labels are measured against. Copied rather
     # than imported because that module needs desilike, which this env does not install.
+    # w0 and wa are the cosmological constant (core.py PARAM_DEFAULTS); only the base_w_wa
+    # networks take them, and a network ignores inputs outside its param_names.
     _SHAPEFIT_FIDUCIAL = {
         "omega_cdm": 0.1200,
         "omega_b": 0.02237,
         "h": 0.6736,
         "ln10A_s": 3.036394,
         "n_s": 0.9649,
+        "w0": -1.0,
+        "wa": 0.0,
     }
     # Eigenvalue floor for each tracer's 4x4 ShapeFit correlation matrix. The covar
     # emulator predicts the six rho independently, and the tanh decode only keeps each
