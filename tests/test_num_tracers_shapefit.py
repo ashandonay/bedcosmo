@@ -7,8 +7,9 @@ Locks in:
      block-diagonal, positive-definite covariance.
   3. The 4x4 correlation projection repairs a non-PD block and leaves a PD one alone.
   4. Prior draws stay inside the emulators' Omega_m training domain.
+  5. base_w_wa feeds the sampled (w0, wa), drawn uniform on w0 + wa < 0, to its networks.
 
-Needs the v4 shapefit checkpoints under $SCRATCH; skipped when they are absent.
+Needs the shapefit checkpoints under $SCRATCH; skipped when they are absent.
 """
 import os
 
@@ -317,3 +318,63 @@ def test_shapefit_covariance_fiducials_figure(tmp_path):
     out = tmp_path / "cov.png"
     main(["--analysis", "shapefit", "--values", "0.0904", str(fid), "--out", str(out)])
     assert out.stat().st_size > 0
+
+
+_W_WA_DIR = os.path.join(os.path.dirname(_CKPT_DIR), "base_w_wa")
+
+
+@pytest.fixture(scope="module")
+def exp_w_wa():
+    if not os.path.isdir(_W_WA_DIR):
+        pytest.skip("shapefit dr1/base_w_wa emulator checkpoints not available")
+    return _make_exp(cosmo_model="base_w_wa")
+
+
+def test_w_wa_prior_and_inputs(exp_w_wa):
+    assert exp_w_wa.cosmo_params[-2:] == ["w0", "wa"]
+    for quantity in ("mean", "covar"):
+        emu = exp_w_wa._shapefit_emulators[quantity]["LRG2"]
+        assert emu["param_names"][-2:] == ["w0", "wa"]
+    params = exp_w_wa.sample_parameters((20000,))
+    w0, wa = params["w0"], params["wa"]
+    assert (w0 + wa < 0).all()
+    assert w0.min() >= -3.0 and w0.max() <= 1.0 and wa.min() >= -3.0 and wa.max() <= 2.0
+    omega_m = (params["omega_cdm"] + params["omega_b"] + exp_w_wa._OMEGA_NU_FID) / params["h"] ** 2
+    assert omega_m.min() >= 0.01 and omega_m.max() <= 0.99
+
+
+def test_w_wa_trace_density(exp_w_wa):
+    import pyro
+    from pyro import poutine
+
+    n = 20_000
+
+    def model():
+        with pyro.plate("p", n):
+            return exp_w_wa.sample_parameters((n,))
+
+    tr = poutine.trace(model).get_trace()
+    tr.compute_log_prob()
+    # w0 in [-3, 1], wa in [-3, 2]: the box (area 20) minus the w0 + wa >= 0 triangle (4.5).
+    assert torch.allclose(tr.nodes["w0"]["log_prob"], torch.full((n,), -np.log(15.5), dtype=torch.float64),
+                          atol=1e-6)
+    assert (tr.nodes["wa"]["log_prob"] == 0).all()
+
+
+def test_w_wa_likelihood_follows_w0_except_fixed_covariance(exp_w_wa):
+    designs = exp_w_wa.designs[:2].unsqueeze(0).expand(2, -1, -1)      # (cosmology, design, 4)
+    n_tracers = exp_w_wa._shapefit_n_tracers(designs)
+    fid = exp_w_wa._SHAPEFIT_FIDUCIAL
+    params = {n: torch.full((2, 2, 1), fid[n], dtype=torch.float64) for n in exp_w_wa.cosmo_params}
+    params["w0"][1] = -0.8
+    params["wa"][1] = -0.6
+    mean, cov = exp_w_wa._shapefit_likelihood(n_tracers, params)
+    assert mean.shape == (2, 2, 24) and cov.shape == (2, 2, 24, 24)
+    assert (torch.linalg.cholesky_ex(cov).info == 0).all()
+    assert not torch.allclose(mean[0], mean[1])
+    assert not torch.allclose(cov[0], cov[1])
+
+    fixed = _make_exp(cosmo_model="base_w_wa", emulator_covariance="fiducial")
+    _, cov_fixed = fixed._shapefit_likelihood(n_tracers, params)
+    assert torch.equal(cov_fixed[0], cov_fixed[1])
+    assert torch.allclose(cov_fixed[0], cov[0])

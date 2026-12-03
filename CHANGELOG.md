@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.2.2] - 2026-12-03
+
+### Added
+
+- **ShapeFit `base_w_wa`** (`analysis: shapefit`, `cosmo_model: base_w_wa`): w0waCDM with native mean and
+  covar emulators (`dr1/base_w_wa` mean v1, covar v1) that take `w0` and `wa` as inputs, so the covariance
+  follows them under `emulator_covariance: cosmology`. `prior_args_shapefit.yaml` gains `w0` ∈ [−3, 1],
+  `wa` ∈ [−3, 2] and the `high_z_matter_dom` constraint (w0 + wa < 0), the emulators' training box and
+  cut. The pair is drawn uniform on the constrained region, as in the BAO models. The ShapeFit fiducial
+  gains w0 = −1, wa = 0, which only the `base_w_wa` networks read. There is no DESI ShapeFit reference
+  chain for this model, so its plots carry no DESI posterior.
+
+### Changed
+
+- **ShapeFit `base` emulators: mean and covar v4 → v5.** v5 is trained over tracer-forecast-emulator's
+  full design N box (N ≈ 2.7e3–8.4e6), against v4's N ≈ 1.4e5–1.9e6, so designs that move a bin far
+  from nominal no longer evaluate the networks outside their training range, where v4 extrapolated. v5
+  records its training box, so N below it is held at its floor and the cosmology is clipped into it, as for
+  the BAO emulators. The covar labels are σ/ρ of the mean labels' quantities in DESI's fiducial coordinates,
+  and the covar networks take log N as their input. ShapeFit runs from this version on get a different
+  likelihood from runs made with v4.
+
 ## [0.2.1] - 2026-12-01
 
 ### Changed
