@@ -12,8 +12,8 @@ bedcosmo is a Bayesian Experimental Design framework for cosmology and astronomi
 - Update the matching README when you change YAML fields, CLI flags or documented behavior.
 - Version every PR with [Semantic Versioning](https://semver.org): bump `version` in `pyproject.toml` and `__version__` in `src/bedcosmo/__init__.py` together, add a `CHANGELOG.md` entry for the new version (Keep a Changelog sections: Added, Changed, Deprecated, Removed, Fixed), and state the bump in the PR description.
   - MAJOR: incompatible changes to the CLI, YAML fields, artifact formats (`eig_data`, checkpoints) or the public Python API. While the version is 0.x, these bump MINOR instead.
-  - MINOR: new features that keep existing configs and runs working.
-  - PATCH: bug fixes and internal changes with no new behavior.
+  - MINOR: new functionality that changes behavior in a meaningful way (a new job type, experiment or likelihood, or a change to what existing configs compute) while keeping existing configs and runs working.
+  - PATCH: bug fixes, internal changes, and small additions such as an extra flag or option, a new plot mode, or reformatting.
   - Record behavior changes that alter results of existing configs (a different prior draw, a different likelihood) under Changed, even when no interface changes.
 
 **Ask first**
