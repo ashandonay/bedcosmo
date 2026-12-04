@@ -2283,6 +2283,62 @@ class TestCompareEigByDesignDim:
         assert [len(a) for a in _eig_trend([0.1, 0.2, 0.3], [1, 2, 3])] == [0, 0]
 
 
+class TestCompareEigBounds:
+    """ComparisonPlotter.compare_eig_bounds: NMC/PCE runs on one pool, ranked by the first."""
+
+    @pytest.fixture
+    def mock_scratch_env(self, monkeypatch):
+        monkeypatch.setenv("SCRATCH", "/mock/scratch")
+
+    def _run(self, tmp_path, name, designs, eigs, gap=None, nominal_index=None):
+        artifacts = tmp_path / name / "artifacts"
+        artifacts.mkdir(parents=True)
+        data = _make_eig_data(designs, variable_eigs=eigs)
+        if gap is not None:
+            block = data["step_50000"]["variable"]
+            block["eigs_lower"] = (np.asarray(eigs) - np.asarray(gap) / 2).tolist()
+            block["eigs_upper"] = (np.asarray(eigs) + np.asarray(gap) / 2).tolist()
+        if nominal_index is not None:
+            data.update(nominal_index=nominal_index, nominal_added=True)
+        path = artifacts / "eig_data_20260101_1200.json"
+        path.write_text(json.dumps(data))
+        (artifacts / "design_args.yaml").write_text(yaml.safe_dump({"labels": ["A", "B"]}))
+        return str(path)
+
+    def _plot(self, tmp_path, runs, **kwargs):
+        plotter = ComparisonPlotter(cosmo_exp="test_exp", run_ids=["aaaaaaaa"])
+        with patch.object(plotter, "_get_run_data_list") as mock_runs:
+            mock_runs.return_value = ([], "exp_1", "test_exp")
+            return plotter.compare_eig_bounds(
+                runs=runs, save_dir=str(tmp_path / "plots"), dpi=60, **kwargs)
+
+    def test_ranks_by_first_run_and_matches_pools(self, mock_scratch_env, tmp_path):
+        """The second run's pool is reordered onto the first's; the added nominal row is dropped."""
+        fid = self._run(tmp_path, "fid", [[0.4, 0.6], [0.5, 0.5], [0.6, 0.4], [0.5, 0.5]],
+                        [1.0, 3.0, 2.0, 9.0], gap=[0.01, 0.02, 0.03, 0.04], nominal_index=3)
+        cos = self._run(tmp_path, "cos", [[0.6, 0.4], [0.4, 0.6], [0.5, 0.5]],
+                        [5.0, 4.0, 4.5], gap=[0.3, 0.1, 0.2])
+        _, (ax, ax_gap, ax_design), best = self._plot(tmp_path, [
+            {"eig_data_path": fid, "label": "fid"}, {"eig_data_path": cos, "label": "cos"}])
+        gaps = [line.get_ydata().tolist() for line in ax_gap.lines]
+        # rank order of fid: [0.5, 0.5], [0.6, 0.4], [0.4, 0.6]
+        assert gaps == [pytest.approx([0.02, 0.03, 0.01]), pytest.approx([0.2, 0.3, 0.1])]
+        assert best == [{"label": "fid", "design": [0.5, 0.5], "eig": pytest.approx(3.0)},
+                        {"label": "cos", "design": [0.6, 0.4], "eig": pytest.approx(5.0)}]
+        assert ax_gap.get_yscale() == "log"
+        assert [t.get_text() for t in ax_design.get_yticklabels()] == ["A", "B"]
+        assert ax_design.get_images()[0].get_array().tolist() == [[0.5, 0.6, 0.4], [0.5, 0.4, 0.6]]
+
+    def test_needs_bounds_and_a_shared_pool(self, mock_scratch_env, tmp_path):
+        nmc = self._run(tmp_path, "nmc", [[0.4, 0.6], [0.6, 0.4]], [1.0, 2.0], gap=[0.1, 0.1])
+        flow = self._run(tmp_path, "flow", [[0.4, 0.6], [0.6, 0.4]], [1.0, 2.0])
+        other = self._run(tmp_path, "other", [[0.4, 0.6], [0.7, 0.3]], [1.0, 2.0], gap=[0.1, 0.1])
+        with pytest.raises(ValueError, match="only NMC eig_data records the bounds"):
+            self._plot(tmp_path, [{"eig_data_path": nmc}, {"eig_data_path": flow}])
+        with pytest.raises(ValueError, match="not the pool of"):
+            self._plot(tmp_path, [{"eig_data_path": nmc}, {"eig_data_path": other}])
+
+
 class TestCompareEigResponseTraces:
     """ComparisonPlotter.compare_eig_response_traces: one dimension's effect from a fit."""
 

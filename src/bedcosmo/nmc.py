@@ -140,7 +140,12 @@ def main():
     parser.add_argument("--cosmo-exp", type=str, default="num_tracers")
     parser.add_argument("--cosmo-model", type=str, required=True)
     parser.add_argument("--mlflow-exp", type=str, default="base")
-    parser.add_argument("--device", type=str, default=None)
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cuda",
+        help="Torch device; the job fails rather than fall back to CPU when CUDA is missing",
+    )
     parser.add_argument(
         "--attach-run-id",
         type=str,
@@ -160,7 +165,12 @@ def main():
     add_config_args(parser, config, skip_keys={a.dest for a in parser._actions})
     args, unknown = parser.parse_known_args()
     run_args = finalize_train_run_args(vars(args), config, unknown_argv=unknown)
-    device = run_args["device"] or ("cuda" if torch.cuda.is_available() else "cpu")
+    device = run_args["device"]
+    if device.startswith("cuda") and not torch.cuda.is_available():
+        raise RuntimeError(
+            f"--device {device} but torch sees no CUDA device (CUDA_VISIBLE_DEVICES="
+            f"{os.environ.get('CUDA_VISIBLE_DEVICES')!r}); pass --device cpu to run on CPU"
+        )
 
     mlflow.set_tracking_uri(os.environ["SCRATCH"] + f"/bedcosmo/{args.cosmo_exp}/mlruns")
     mlflow.set_experiment(run_args["mlflow_exp"])

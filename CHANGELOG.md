@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.2.4] - 2026-12-04
+
+### Added
+
+- **NMC/PCE bounds plot**: `ComparisonPlotter.compare_eig_bounds` draws NMC runs on one design pool in three tiers
+  ranked by the first run's EIG: EIG with ±1σ and the PCE-to-NMC band, the bound gap (log scale) and the design
+  values. Runs line up by design, so pools in a different order compare directly.
+
+### Changed
+
+- **`nmc` defaults to CUDA** (`--device cuda`) and stops with an error when torch sees no GPU, instead of
+  silently running on CPU. Two BAO runs had fallen back to CPU this way (about 21x slower: 579 s vs 27 s for 34
+  designs). Pass `--device cpu` to run on CPU.
+
 ## [0.2.3] - 2026-12-03
 
 ### Added

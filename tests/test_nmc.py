@@ -76,3 +76,18 @@ def test_bracket_narrows_with_more_inner_draws():
 def test_chunk_size_must_divide_n_inner():
     with pytest.raises(ValueError, match="must divide"):
         nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 10, 100, 30)
+
+
+def test_job_fails_without_cuda_unless_cpu_is_asked_for(monkeypatch):
+    """The job defaults to CUDA and stops, instead of falling back to CPU, when none is visible."""
+    from bedcosmo import nmc
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", "unused"]
+    monkeypatch.setattr("sys.argv", argv)
+    with pytest.raises(RuntimeError, match="pass --device cpu"):
+        nmc.main()
+    monkeypatch.setattr("sys.argv", argv + ["--device", "cpu"])
+    monkeypatch.delenv("SCRATCH", raising=False)
+    with pytest.raises(KeyError, match="SCRATCH"):  # got past the device check
+        nmc.main()
