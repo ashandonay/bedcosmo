@@ -367,6 +367,16 @@ For a Gaussian likelihood, `bedcosmo.nmc` computes each design's EIG directly by
 
 How it works: `p(y | d)` is averaged over `--n-inner` prior draws, shared by every design, for each of `--n-outer` simulated observations (also shared, so differences between designs carry little noise). Two estimators come from the same draws and bracket the true EIG in expectation: PCE (lower; the inner average includes the draw that generated `y`) and NMC (upper; it does not). `eigs_avg` is their midpoint, `eigs_lower`/`eigs_upper` the bounds, and `eigs_std` the outer-sample standard error. When the bracket (`max_bracket_width` in the job log and MLflow metrics) is not small next to the differences between designs, raise `--n-inner`. `nmc_samples_*.npz` holds the per-outer-sample terms for paired comparisons between designs.
 
+`ComparisonPlotter.compare_eig_bounds` draws NMC runs on one design pool in three tiers, designs ranked by the first run's EIG: the EIG with its ±1σ error and the PCE-to-NMC band, the bound gap on a log scale, and the design values. Runs on the same pool in any order line up by design (for example `emulator_covariance` fiducial vs cosmology):
+
+```python
+from bedcosmo.plotting import ComparisonPlotter
+ComparisonPlotter(cosmo_exp="num_tracers", mlflow_exp="<exp>").compare_eig_bounds(runs=[
+    {"run_id": "<fiducial nmc run>", "label": "fiducial C"},
+    {"run_id": "<cosmology nmc run>", "label": "cosmology C"},
+], colors=["tab:blue", "tab:orange"])
+```
+
 The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`, which `pyro_model` also samples from. Its output shapes say what depends on what: a covariance without theta axes (num_tracers `emulator_covariance: fiducial`, or scaling mode) is factored once per design and the inner sum is a matrix product, so a design takes under a second on one RTX 3090 at `--n-outer 2000 --n-inner 1000000` (34 designs in 27 s; ~17 s per design on CPU). A covariance that follows theta (`emulator_covariance: cosmology`) needs a Cholesky factor per (draw, design) pair and costs far more; use a GPU and fewer inner draws, checking the bracket. Inner prior draws are always fresh: the prior-flow cache used in training is bypassed.
 
 | Flag | Description | Default |

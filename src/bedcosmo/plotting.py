@@ -5417,6 +5417,133 @@ class ComparisonPlotter(BasePlotter):
             return None
         return np.asarray(design, dtype=float)
 
+    def compare_eig_bounds(
+        self,
+        runs=None,
+        design_labels=None,
+        colors=None,
+        figsize=(16, 10.5),
+        title=None,
+        filename=None,
+        save_dir=None,
+        dpi=400,
+    ):
+        """NMC/PCE EIG over a shared design pool in three tiers, designs ranked by the first run.
+
+        Top: EIG (bound midpoint) with its ±1σ outer-sample error and the PCE lower to NMC
+        upper band. Middle: the bound gap ``upper − lower`` on a log scale, the inner-sample
+        bias left in each design's estimate. Bottom: the design values, one row per design
+        dimension. Only ``nmc`` eig_data records the bounds (``eigs_lower`` / ``eigs_upper``).
+        The nominal row the job adds to the pool is left out, as in the other comparisons.
+
+        Args:
+            runs (list, optional): Axis dicts as in :meth:`compare_eig_correlation`
+                (``run_id`` or ``eig_data_path``, ``eval_step``, ``label``); ``eig_kind``
+                defaults to ``"variable"``. Every run must evaluate the first run's pool, in
+                any order. Default: every run in ``run_ids``.
+            design_labels (list, optional): One name per design dimension for the bottom
+                tier. Default: resolved from the runs as in :meth:`compare_eig_by_design_dim`.
+            colors (list, optional): One color per run.
+
+        Returns:
+            tuple: ``(fig, axes, best)``; ``axes`` are the three tiers top to bottom and
+            ``best`` has one dict per run with ``label``, ``design`` and ``eig`` of its
+            highest-EIG design.
+        """
+        if runs is None:
+            if not self.run_ids:
+                raise ValueError("runs is required unless the plotter has run_ids")
+            runs = [{"run_id": rid} for rid in self.run_ids]
+        runs = [{**self._default_eig_axis_spec(), **spec} for spec in runs]
+        axes_data = [self._resolve_eig_axis(spec, axis_name=f"runs[{k}]")
+                     for k, spec in enumerate(runs)]
+        if colors is not None and len(colors) != len(axes_data):
+            raise ValueError(f"colors has {len(colors)} entries for {len(axes_data)} runs")
+        reference = axes_data[0]
+        n_designs, n_dim = reference["designs"].shape
+
+        series = []
+        for k, axis in enumerate(axes_data):
+            with open(axis["eig_data_path"]) as f:
+                eig_data = json.load(f)
+            block = eig_data[axis["step_str"]]["variable"]
+            if "eigs_lower" not in block or "eigs_upper" not in block:
+                raise ValueError(
+                    f"{axis['label']}: {axis['eig_data_path']} has no eigs_lower/eigs_upper; "
+                    "only NMC eig_data records the bounds")
+            lower, upper = (np.asarray(block[key], dtype=float) for key in ("eigs_lower", "eigs_upper"))
+            added = added_nominal_row(eig_data)
+            if added is not None:
+                lower, upper = np.delete(lower, added), np.delete(upper, added)
+            # (n_designs, n_ref_designs) match matrix -> this run's row for each reference design
+            same = np.all(np.isclose(reference["designs"][:, None, :],
+                                     axis["designs"][None, :, :]), axis=-1)
+            if axis["designs"].shape != (n_designs, n_dim) or not same.any(axis=1).all():
+                raise ValueError(
+                    f"{axis['label']}: its {len(axis['designs'])} designs are not the pool of "
+                    f"{reference['label']} ({n_designs} designs)")
+            idx = same.argmax(axis=1)
+            series.append({"axis": axis, "eig": axis["eigs"][idx], "std": axis["eigs_std"][idx],
+                           "lower": lower[idx], "upper": upper[idx],
+                           "color": colors[k] if colors is not None else f"C{k}"})
+
+        order = np.argsort(-reference["eigs"])
+        ranks = np.arange(n_designs)
+        fig, (ax, ax_gap, ax_design) = plt.subplots(
+            3, 1, figsize=figsize, sharex=True,
+            gridspec_kw={"height_ratios": [3, 1.2, 1.3], "hspace": 0.08})
+        best = []
+        for s in series:
+            label = s["axis"]["label"]
+            ax.fill_between(ranks, s["lower"][order], s["upper"][order], color=s["color"],
+                            alpha=0.3, lw=0)
+            ax.errorbar(ranks, s["eig"][order], yerr=s["std"][order], color=s["color"], lw=1.4,
+                        capsize=1.5, elinewidth=0.7, label=f"{label}, ±1σ")
+            ax_gap.plot(ranks, (s["upper"] - s["lower"])[order], color=s["color"], lw=1.4,
+                        marker="o", ms=2.5, label=label)
+            b = int(np.argmax(s["eig"][order]))
+            ax.plot(b, s["eig"][order][b], "*", ms=16, color=s["color"], mec="black", mew=0.7,
+                    zorder=5)
+            best.append({"label": label, "design": reference["designs"][order[b]].tolist(),
+                         "eig": float(s["eig"][order][b])})
+        ax.fill_between([], [], [], color="0.6", alpha=0.3, lw=0, label="PCE lower to NMC upper")
+        ax.plot([], [], "*", ms=12, color="0.75", mec="black", label="best design")
+        ax.set_ylabel("EIG [bits]")
+        ax.grid(alpha=0.3)
+        ax.legend(loc="lower left", fontsize=10)
+        ax_gap.set_yscale("log")
+        ax_gap.set_ylabel("NMC upper −\nPCE lower [bits]")
+        ax_gap.grid(alpha=0.3, which="both")
+        ax_gap.legend(loc="lower left", fontsize=9, ncol=min(len(series), 4), framealpha=0.9)
+
+        labels = self._resolve_design_labels(
+            n_dim, design_labels,
+            metadata_label_sources=[a["design_labels"] for a in axes_data],
+            artifacts_dirs=[a["artifacts_dir"] for a in axes_data],
+        )
+        vmax = float(reference["designs"].max())
+        ax_design.imshow(reference["designs"][order].T, aspect="auto", cmap="Blues", vmin=0,
+                         vmax=vmax, extent=(-0.5, n_designs - 0.5, n_dim - 0.5, -0.5),
+                         interpolation="nearest")
+        ax_design.set_yticks(range(n_dim))
+        ax_design.set_yticklabels(labels)
+        step = max(1, n_designs // 24)
+        ax_design.set_xticks(ranks[::step])
+        ax_design.set_xticklabels([str(r + 1) for r in ranks[::step]], fontsize=8)
+        ax_design.set_xlabel(f"rank by EIG of {reference['label']}")
+        ax_design.set_title(f"design value: white 0 → dark blue {vmax:.3g}", fontsize=9,
+                            loc="right", color="#555")
+        if title is not None:
+            fig.suptitle(title, fontsize=11, y=0.93)
+
+        if filename is None:
+            filename = "compare_eig_bounds"
+        _, experiment_id, _ = self._get_run_data_list(parse_params=False)
+        if save_dir is None and experiment_id is not None:
+            save_dir = self.get_save_dir(experiment_id=experiment_id, subdir="plots")
+        self.save_figure(fig, filename=filename, save_dir=save_dir, dpi=dpi)
+        return fig, (ax, ax_gap, ax_design), best
+
     def compare_eig_response_traces(
         self,
         runs=None,

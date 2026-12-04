@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.2.4] - 2026-12-04
 
+### Added
+
+- **NMC/PCE bounds plot**: `ComparisonPlotter.compare_eig_bounds` draws NMC runs on one design pool in three tiers
+  ranked by the first run's EIG: EIG with ±1σ and the PCE-to-NMC band, the bound gap (log scale) and the design
+  values. Runs line up by design, so pools in a different order compare directly.
+
 ### Changed
 
 - **`nmc` defaults to CUDA** (`--device cuda`) and stops with an error when torch sees no GPU, instead of
