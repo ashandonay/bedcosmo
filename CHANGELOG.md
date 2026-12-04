@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+
+- **Paired EIG differences per design dimension**: `ComparisonPlotter.compare_eig_by_design_dim(y="paired")`
+  plots, for every run after the first, its EIG minus the first run's EIG on the same design, against each
+  design dimension. Runs must share the reference's design pool; error bars add the two stds in quadrature.
+  `colors` now has one entry per drawn run, so with `y="paired"` it skips the reference.
+
 ## [0.2.2] - 2026-12-03
 
 ### Added

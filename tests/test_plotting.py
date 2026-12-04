@@ -2145,6 +2145,33 @@ class TestCompareEigByDesignDim:
         with pytest.raises(ValueError, match="y must be"):
             self._plot(tmp_path, runs, y="bits")
 
+    def test_paired_difference(self, mock_scratch_env, tmp_path):
+        """y='paired' matches designs to the first run's pool, in any order."""
+        ref = self._run(tmp_path, "ref", [[0.4, 0.6], [0.5, 0.5], [0.6, 0.4]],
+                        [1.0, 2.0, 2.2], nominal_eig=None)
+        other = self._run(tmp_path, "other", [[0.6, 0.4], [0.4, 0.6]], [2.0, 1.5],
+                          nominal_eig=None)
+        _, axs, best = self._plot(tmp_path, [
+            {"eig_kind": "variable", "eig_data_path": ref, "label": "ref"},
+            {"eig_kind": "variable", "eig_data_path": other, "label": "other"},
+        ], y="paired", x="fraction")
+        ys = [line.get_ydata().tolist() for line in axs.flat[0].lines
+              if line.get_marker() == "o"]
+        assert ys == [pytest.approx([-0.2, 0.5])]
+        assert best == [{"label": "other", "design": [0.6, 0.4],
+                         "value": pytest.approx(-0.2)}]
+        assert axs.flat[0].get_ylabel() == "EIG − EIG (ref) [bits]"
+
+    def test_paired_needs_shared_pool(self, mock_scratch_env, tmp_path):
+        ref = self._run(tmp_path, "ref", [[0.4, 0.6]], [1.0], nominal_eig=None)
+        other = self._run(tmp_path, "other", [[0.7, 0.3]], [2.0], nominal_eig=None)
+        runs = [{"eig_kind": "variable", "eig_data_path": ref},
+                {"eig_kind": "variable", "eig_data_path": other}]
+        with pytest.raises(ValueError, match="not in the reference pool"):
+            self._plot(tmp_path, runs, y="paired")
+        with pytest.raises(ValueError, match="reference run and at least one more"):
+            self._plot(tmp_path, runs[:1], y="paired")
+
     def test_raw_eig_without_nominal(self, mock_scratch_env, tmp_path):
         path = self._run(tmp_path, "run", [[0.4, 0.6], [0.6, 0.4]], [1.0, 3.0], nominal_eig=None)
         with pytest.raises(ValueError, match="y='raw'"):

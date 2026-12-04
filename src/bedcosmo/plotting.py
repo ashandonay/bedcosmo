@@ -5211,7 +5211,11 @@ class ComparisonPlotter(BasePlotter):
                 different budgets. ``"fraction"`` plots the design values as stored.
             y (str): ``"difference"`` plots ``EIG - EIG_nominal`` in bits, ``"percent"``
                 plots ``100 * (EIG - EIG_nominal) / EIG_nominal``, both against each run's
-                own nominal EIG; ``"raw"`` plots EIG.
+                own nominal EIG; ``"raw"`` plots EIG. ``"paired"`` plots, for every run after
+                the first, ``EIG - EIG_ref`` in bits on each design, where ``EIG_ref`` is the
+                first run's EIG at the same design (the first run is the reference and is
+                not drawn itself); every such run's designs must be in the reference's pool.
+                Error bars add the two runs' stds in quadrature.
             design_labels (list, optional): One name per design dimension, used as the
                 panel titles. Default: resolved from the runs (eig_data metadata, then
                 ``design_args.yaml`` ``labels``).
@@ -5235,16 +5239,19 @@ class ComparisonPlotter(BasePlotter):
                 mixture pools (every design sums to the same total T), where each
                 dimension lies in [0, T], or [0, T / nominal] for ``x="relative"``
                 (:func:`_feasible_range`).
+            colors (list, optional): One color per drawn run (with ``y="paired"``, the
+                runs after the reference).
 
         Returns:
-            tuple: ``(fig, axes, best)``; ``best`` has one dict per run with ``label``,
-            ``design`` (as stored) and ``value`` (on the plotted y scale) of its
+            tuple: ``(fig, axes, best)``; ``best`` has one dict per drawn run with
+            ``label``, ``design`` (as stored) and ``value`` (on the plotted y scale) of its
             highest-EIG design.
         """
         if x not in ("relative", "fraction"):
             raise ValueError(f"x must be 'relative' or 'fraction'; got {x!r}")
-        if y not in ("difference", "percent", "raw"):
-            raise ValueError(f"y must be 'difference', 'percent' or 'raw'; got {y!r}")
+        if y not in ("difference", "percent", "raw", "paired"):
+            raise ValueError(
+                f"y must be 'difference', 'percent', 'raw' or 'paired'; got {y!r}")
         if trend not in ("median", "mean", None):
             raise ValueError(f"trend must be 'median', 'mean' or None; got {trend!r}")
         run_ids = self.run_ids or []
@@ -5260,8 +5267,14 @@ class ComparisonPlotter(BasePlotter):
         if len(n_dims) != 1:
             raise ValueError(f"runs have different design dimensions: {sorted(n_dims)}")
         n_dim = n_dims.pop()
-        if colors is not None and len(colors) != len(axes_data):
-            raise ValueError(f"colors has {len(colors)} entries for {len(axes_data)} runs")
+        if y == "paired":
+            if len(axes_data) < 2:
+                raise ValueError("y='paired' needs a reference run and at least one more")
+            reference, drawn = axes_data[0], axes_data[1:]
+        else:
+            reference, drawn = None, axes_data
+        if colors is not None and len(colors) != len(drawn):
+            raise ValueError(f"colors has {len(colors)} entries for {len(drawn)} drawn runs")
         labels = self._resolve_design_labels(
             n_dim, design_labels,
             metadata_label_sources=[a["design_labels"] for a in axes_data],
@@ -5285,6 +5298,19 @@ class ComparisonPlotter(BasePlotter):
         def y_values(axis):
             if y == "raw":
                 return axis["eigs"], axis["eigs_std"]
+            if y == "paired":
+                # (n_designs, n_ref_designs) match matrix -> reference index of each design
+                same = np.all(np.isclose(axis["designs"][:, None, :],
+                                         reference["designs"][None, :, :]), axis=-1)
+                missing = ~same.any(axis=1)
+                if missing.any():
+                    raise ValueError(
+                        f"{axis['label']}: {int(missing.sum())} designs are not in the "
+                        f"reference pool of {reference['label']}, e.g. "
+                        f"{axis['designs'][missing][0].tolist()}")
+                idx = same.argmax(axis=1)
+                return (axis["eigs"] - reference["eigs"][idx],
+                        np.hypot(axis["eigs_std"], reference["eigs_std"][idx]))
             nominal = axis["nominal_eig"]
             if nominal is None or (y == "percent" and nominal == 0):
                 raise ValueError(
@@ -5309,10 +5335,10 @@ class ComparisonPlotter(BasePlotter):
                                 layout="constrained")
         cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
         series = []
-        for k, axis in enumerate(axes_data):
+        for k, axis in enumerate(drawn):
             vals, std = y_values(axis)
             color = colors[k] if colors is not None else cycle[k % len(cycle)]
-            series.append((axis, x_values(axis), vals, std, color, int(np.argmax(vals))))
+            series.append((axis, x_values(axis), vals, std, color, int(np.argmax(axis["eigs"]))))
 
         for j, ax in enumerate(axs.flat):
             if j >= n_dim:
@@ -5348,7 +5374,8 @@ class ComparisonPlotter(BasePlotter):
             ax.set_title(labels[j])
             ax.set_xlabel("design / nominal" if x == "relative" else "design fraction")
             if j % ncols == 0:
-                ax.set_ylabel({"difference": "EIG − nominal EIG [bits]",
+                ax.set_ylabel(f"EIG − EIG ({reference['label']}) [bits]" if y == "paired" else
+                              {"difference": "EIG − nominal EIG [bits]",
                                "percent": "EIG vs nominal [%]", "raw": "EIG [bits]"}[y])
             ax.grid(color="0.93")
             ax.set_axisbelow(True)
