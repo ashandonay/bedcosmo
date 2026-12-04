@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.2.4] - 2026-12-04
+
+### Changed
+
+- **`nmc` defaults to CUDA** (`--device cuda`) and stops with an error when torch sees no GPU, instead of
+  silently running on CPU. Two BAO runs had fallen back to CPU this way (about 21x slower: 579 s vs 27 s for 34
+  designs). Pass `--device cpu` to run on CPU.
+
 ## [0.2.3] - 2026-12-03
 
 ### Added
