@@ -15,6 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   design dimension. Runs must share the reference's design pool; error bars add the two stds in quadrature.
   `colors` now has one entry per drawn run, so with `y="paired"` it skips the reference.
 
+### Changed
+
+- **Versioning rule** (`AGENTS.md`): MINOR is for meaningful behavior changes; an extra flag or option, a new
+  plot mode or reformatting is PATCH.
+
 ## [0.2.2] - 2026-12-03
 
 ### Added
