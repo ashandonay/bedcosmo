@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.3.1] - 2026-12-08
+
+### Added
+
+- `python -m bedcosmo.num_tracers.covariance_split` splits the EIG that `emulator_covariance: cosmology` adds
+  over `fiducial` into error volume and θ-dependence. It runs paired NMC/PCE on the fiducial covariance, the
+  fiducial covariance rescaled to the cosmology covariance's mean volume (`matched`), the cosmology covariance,
+  and the cosmology covariance rescaled to the fiducial volume (`scaled`), so the split can be read in both orders.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added
