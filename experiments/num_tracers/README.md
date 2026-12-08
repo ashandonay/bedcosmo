@@ -254,6 +254,17 @@ The reference covariance is `ref_cov` (default `desi_cov.npy`): the published DE
 - **`cosmology`** evaluates them at the sampled cosmology, so the covariance's own cosmology dependence becomes information in the likelihood. Every sampled parameter must then be an emulator input; NumTracers raises otherwise, which rules it out for the extended models until they have their own emulators (see below). A Gaussian likelihood with a θ-dependent covariance double-counts that information (Carron 2013), and here it rides on the emulators' derivatives. It is the constructor default because runs from before this option don't record it and were trained this way.
 - `emulator_sqrtn_ref: sampled` needs `cosmology`, because it evaluates the reference covariance at the sampled cosmology.
 
+**Where the `cosmology` EIG gain comes from.** `python -m bedcosmo.num_tracers.covariance_split <run_id> out.npz` splits each design's EIG(cosmology) − EIG(fiducial) into error volume and θ-dependence. It takes the experiment from any emulator-likelihood run. The volume offset Δ(d) = E_θ[½ log det C_cos(θ, d)] − ½ log det C_fid(d) is estimated on the outer draws, and NMC/PCE (`bedcosmo.nmc`, same draws for every run) scores four covariances:
+
+| Run | Covariance | Volume | Follows θ |
+|---|---|---|---|
+| `fiducial` | C_fid(d) | fiducial | no |
+| `matched` | C_fid(d) · e^(2Δ(d)/n) | cosmology's mean | no |
+| `cosmology` | C_cos(θ, d) | cosmology's mean | yes |
+| `scaled` | C_cos(θ, d) · e^(−2Δ(d)/n) | fiducial | yes |
+
+matched − fiducial is the volume piece and cosmology − matched the θ-dependence piece; `scaled` gives the same split in the other order. The `.npz` holds `{run}_lower`/`{run}_upper` per outer draw (bits), `offset_bits` and `designs`. Flags: `--runs` (a subset), `--n-outer`, `--n-inner`, `--chunk-size`, `--seed`, `--exclude-nominal`, `--device` (as for `nmc`). The two θ-dependent runs dominate the cost: on the dr1 simplex121 pool at the defaults each took about 45 min on one RTX 3090. There (base_omegak_w_wa, tempered T=2 prior) the 1.85-bit gain split into volume 0.84 + θ-dependence 1.01 bits (0.74 + 1.11 in the other order). The θ-dependence piece followed the QSO fraction (1.23 bits at QSO 0, 0.69 at 0.99), and the volume piece carried the penalty of LRG at its floor.
+
 Emulator bins map to data rows as `BGS, LRG1, LRG2, LRG3_ELG1 -> "LRG3+ELG1", ELG2, QSO, Lya_QSO`. A `null` checkpoint falls back to the nominal covariance, rescaled for Lya QSO under `lya_accounting: qso_coupled`.
 
 Each network covers the N_tracers box it was trained on (`x_train_min`/`x_train_max` in the checkpoint). Below it, N is clamped to the floor; above it, the net extrapolates. After the designs are built, NumTracers prints each bin's trained top against the largest N the design pool feeds it, as tracer counts and, for a bin fed by one class, as that class's fraction of the budget (e.g. `BGS trained N <= 3e+06 (BGS f <= 0.39 of the budget); designs reach 7.6e+06 (f = 0.99): 35/121 designs above`), and warns when any design is above the box. tracer-forecast-emulator's `util.ntracers_range` sizes new training boxes to cover the whole design budget.
