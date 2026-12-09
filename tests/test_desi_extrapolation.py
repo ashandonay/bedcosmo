@@ -87,7 +87,7 @@ def test_extension_workflow_saves_actual_banks_and_preserves_source(tmp_path):
 
 
 def test_production_powerlaw_matches_template_comparison(tmp_path, monkeypatch):
-    from bedcosmo.num_visits.empirical.desi import build_prior
+    from bedcosmo.num_visits.empirical.desi import build_source
 
     prior = tmp_path / "prior"
     prior.mkdir()
@@ -109,9 +109,9 @@ def test_production_powerlaw_matches_template_comparison(tmp_path, monkeypatch):
             }
         )
     )
-    monkeypatch.setattr("sys.argv", ["build_prior", "--edge-extrapolation", "powerlaw"])
-    args = build_prior.parse_args()
-    production_wave, production_bank = build_prior.extend_basis_for_lsst(
+    monkeypatch.setattr("sys.argv", ["build_source", "--edge-extrapolation", "powerlaw"])
+    args = build_source.parse_args()
+    production_wave, production_bank = build_source.extend_basis_for_lsst(
         wave, basis, ivar, bounds, method=args.edge_extrapolation
     )
     comparison_wave, banks = extrapolation.compare_template_extensions(

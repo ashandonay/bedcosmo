@@ -26,10 +26,10 @@ Example::
     python -m bedcosmo.num_tracers.design pool --sum-lower 1.0 --sum-upper 1.25
 
 Output is a design directory ``$SCRATCH/bedcosmo/num_tracers/designs/<name>/``
-(``--designs-dir``) holding ``designs.npy``, its plot ``designs.png`` and
-``provenance.json`` (command, args, git commit, checksum), matching
-``bedcosmo.num_visits.design``. Point a design_args YAML's ``input_path`` at the
-directory, or pass ``--design-input-path <dir>`` at submission.
+(``--designs-dir``) holding ``designs.npz`` (fractions + tracer labels), its plot
+``designs.png`` and ``provenance.json`` (command, args, git commit, checksum),
+matching ``bedcosmo.num_visits.design``. Point a design_args YAML's ``input_path``
+at the directory, or pass ``--design-input-path <dir>`` at submission.
 """
 from __future__ import annotations
 
@@ -400,7 +400,7 @@ def plot_designs(
 
 def _designs_dir() -> str:
     """Scratch dir for design arrays, mirroring ``bedcosmo.num_visits.design``."""
-    scratch = os.environ.get("SCRATCH", "/pscratch/sd/a/ashandon")
+    scratch = os.environ.get("SCRATCH", os.path.join(os.path.expanduser("~"), "scratch"))
     return os.path.join(scratch, "bedcosmo", "num_tracers", "designs")
 
 

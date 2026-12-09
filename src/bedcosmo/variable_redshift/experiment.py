@@ -24,7 +24,7 @@ import inspect
 
 from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior
 from bedcosmo.profiling import profile_method
-from bedcosmo.artifacts import resolve_design_input_path
+from bedcosmo.artifacts import load_designs_array, resolve_design_input_path
 from bedcosmo.util import (
     auto_seed,
     get_experiment_config_path,
@@ -248,7 +248,7 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
         """
         if labels is None:
             labels = [f"z_{i+1}" for i in range(self.n_redshifts)]
-        # A design dir resolves to its designs.npy, for direct callers too.
+        # A design dir resolves to its designs.npz, for direct callers too.
         input_path = resolve_design_input_path(input_path)
         if input_path is not None:
             if not os.path.exists(input_path):
@@ -256,7 +256,7 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
             
             if self.global_rank == 0:
                 print(f"Loading input designs from numpy file: {input_path}")
-            input_designs_array = np.load(input_path)
+            input_designs_array = load_designs_array(input_path)
             # Convert to tensor
             if isinstance(input_designs_array, torch.Tensor):
                 input_designs = input_designs_array.to(self.device, dtype=torch.float64)

@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+- Added a unified DESI and EAZY empirical prior builder and a DESI joint spline that preserves exact template activation masks.
+- Added the `MaskNSF` posterior, which uses the saved prior's Gaussian coordinates on each continuous face, and diagnostics for empirical template activation.
+
+### Changed
+
+- NumVisits empirical training defaults to the DESI8 joint spline and trains over the physical fractions, log amplitude, and redshift. The default prior path resolves from the active scratch directory.
+- Design generators save labeled `designs.npz` archives. NumVisits training defaults to the bundled pool via `design_input_path`.
+
+### Removed
+
+- Design pool readers require `.npz` archives with a `designs` array. Older run snapshots with `.npy` pools need conversion before reuse.
+
+### Fixed
+
+- Direct-fit DESI spline priors use the source's recorded redshift bounds so their support agrees with the extrapolated template bank.
+- Explicit design pool overrides take effect alongside grid settings, and NumVisits uses the archive's band order. Run snapshots preserve the complete design archive.
+- Fresh DESI spline builds accept a custom source quality cut and train sparse activation groups even when those groups have no held-out rows.
+
 ## [0.4.0] - 2026-12-09
 
 ### Changed

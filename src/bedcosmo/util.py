@@ -306,6 +306,21 @@ def init_nf(
     """
     with temporary_seed(seed):
         flow_type = run_args.get("flow_type")
+        if flow_type == "MaskNSF":
+            from bedcosmo.num_visits.empirical.pattern_posterior import PatternPosterior
+
+            spec = run_args["pattern_prior_spec"]
+            if input_dim != len(spec["patterns"][0]) + 2:
+                raise ValueError("MaskNSF must infer the complete physical coefficient row")
+            return PatternPosterior(
+                spec,
+                context_dim,
+                hidden=int(run_args.get("cond_hidden_size", 128)),
+                layers=int(run_args.get("cond_n_layers", 3)),
+                transforms=int(run_args.get("n_transforms", 4)),
+                bins=int(run_args.get("spline_bins", 16)),
+                prior=kwargs.pop("pattern_prior", None),
+            ).to(device)
         n_transforms = int(run_args.get("n_transforms", 2))
         cond_n_layers = int(run_args.get("cond_n_layers", 2))
         cond_hidden_size = int(run_args.get("cond_hidden_size", 64))
@@ -486,6 +501,8 @@ def build_nf_init_config_from_run_args(run_args: dict) -> dict:
     for k in ("mnn_signal", "mnn_hidden_size", "mnn_n_layers"):
         if cfg[k] is not None:
             cfg[k] = int(cfg[k])
+    if cfg["flow_type"] == "MaskNSF":
+        cfg["pattern_prior_spec"] = run_args["pattern_prior_spec"]
     return cfg
 
 
@@ -760,6 +777,7 @@ def init_experiment(
     artifacts_dir = None
     design_config_path = None
     ref_cov_artifact_path = None
+    design_args_from_artifacts = False
     if run_obj is not None and run_args is not None:
 
         cosmo_exp = run_args.get("cosmo_exp")
@@ -797,6 +815,7 @@ def init_experiment(
                 design_config_path = design_args_artifact_path
                 with open(design_args_artifact_path, 'r') as f:
                     design_args = yaml.safe_load(f)
+                design_args_from_artifacts = True
             else:
                 # Fall back to loading from file if design_args_path is specified
                 design_args_path = run_args.get("design_args_path", None)
@@ -837,7 +856,25 @@ def init_experiment(
                     raise FileNotFoundError(f"Prior args file not found: {resolved_path}")
                 with open(resolved_path, 'r') as f:
                     prior_args = yaml.safe_load(f)
-    
+
+    if not design_args_from_artifacts:
+        from bedcosmo.artifacts import default_pool_design_args, merge_design_overrides
+
+        run_args = run_args or {}
+        design_input_path = resolve_design_input_path_arg(
+            cosmo_exp, run_args.get("design_input_path")
+        )
+        if design_args is None and design_input_path is not None:
+            design_args = default_pool_design_args()
+        if design_args is not None:
+            design_overrides = merge_design_overrides(
+                design_args,
+                run_args.get("design_cli_overrides"),
+                design_input_path=design_input_path,
+            )
+            if design_overrides:
+                design_args = {**design_args, **design_overrides}
+
     design_args = resolve_design_args_input_path(design_args, design_config_path)
 
     # Initialize run_args if None
@@ -952,7 +989,7 @@ def load_experiment(run_id, cosmo_exp='num_tracers', device=None, checkpoint=Non
 
     ``design_args`` defaults to None so ``init_experiment`` resolves it from the
     run's own ``artifacts/design_args.yaml``, which pins ``input_path``
-    to the frozen ``artifacts/designs.npy``. A run's designs must always come
+    to the frozen ``artifacts/designs.npz``. A run's designs must always come
     from its artifacts -- passing a repo YAML rebuilds the design grid from
     whatever that file says *now*, silently evaluating a different design set
     than the run used. Only pass ``design_args`` when you deliberately want a
@@ -1745,7 +1782,25 @@ def apply_prior_cli_overrides(prior_args: dict | None, overrides: dict | None) -
 
 
 # Top-level flags that start with design_ but are NOT design_args.yaml fields.
-_DESIGN_CLI_RESERVED = frozenset({"design_args_path", "design_chunk_size"})
+_DESIGN_CLI_RESERVED = frozenset({"design_args_path", "design_chunk_size", "design_input_path"})
+
+
+def resolve_design_input_path_arg(cosmo_exp: str, design_input_path) -> str | None:
+    """Resolve train_args / CLI ``design_input_path`` to an absolute path.
+
+    Absolute paths are unchanged. Paths under ``experiments/`` are anchored to the
+    repo root (parent of the experiments directory). Other relative paths are
+    cwd-anchored (typical CLI overrides).
+    """
+    if design_input_path in (None, "", "null", "None"):
+        return None
+    path = os.fspath(design_input_path)
+    if os.path.isabs(path):
+        return path
+    experiments_prefix = f"experiments{os.sep}"
+    if path == "experiments" or path.startswith(experiments_prefix) or path.startswith("experiments/"):
+        return str((get_experiments_dir().parent / path).resolve())
+    return str(Path(path).expanduser().resolve())
 
 
 def parse_design_cli_overrides(argv) -> tuple[dict, list]:
@@ -1753,7 +1808,8 @@ def parse_design_cli_overrides(argv) -> tuple[dict, list]:
 
     ``--design-sum-lower 1030`` → ``{"sum_lower": 1030}``. Values are parsed as
     YAML so lists work (``--design-lower "[50, 80]"``). Reserved top-level flags
-    (``--design-args-path``, ``--design-chunk-size``) are left in ``remaining``.
+    (``--design-args-path``, ``--design-input-path``, ``--design-chunk-size``) are
+    left in ``remaining``.
 
     Returns:
         ``(overrides, remaining_argv)``
@@ -1815,13 +1871,22 @@ def load_train_config(cosmo_exp, cosmo_model):
     return all_configs[cosmo_model]
 
 
+def parse_bool_arg(value):
+    """Strict CLI boolean, including explicit false for true YAML defaults."""
+    if isinstance(value, bool):
+        return value
+    if str(value).lower() in ("true", "false"):
+        return str(value).lower() == "true"
+    raise argparse.ArgumentTypeError(f"Expected true or false, got {value!r}")
+
+
 def add_config_args(parser, config, skip_keys):
     """Register a ``--kebab-case`` override flag on ``parser`` for each key of a train_args block.
 
-    Keys in ``skip_keys`` (already registered by the caller) are left alone. Booleans become
-    store_true flags defaulting to the YAML value; lists and dicts are taken as JSON strings, and
-    every other override defaults to None so :func:`finalize_train_run_args` can tell an unset
-    flag from an override.
+    Keys in ``skip_keys`` (already registered by the caller) are left alone. Booleans use
+    :func:`parse_bool_arg` so true YAML defaults can be overridden with ``false``; lists and
+    dicts are taken as JSON strings, and every other override defaults to None so
+    :func:`finalize_train_run_args` can tell an unset flag from an override.
     """
     for key, value in config.items():
         if key in skip_keys:
@@ -1834,9 +1899,14 @@ def add_config_args(parser, config, skip_keys):
         arg_type = type(value)
         cli_key = key.replace("_", "-")
         if isinstance(value, bool):
-            parser.add_argument(f'--{cli_key}', action='store_true', help=f'Enable {key}')
-            # Set default explicitly for bools, action handles the logic
-            parser.set_defaults(**{key: value})
+            parser.add_argument(
+                f'--{cli_key}',
+                type=parse_bool_arg,
+                nargs='?',
+                const=True,
+                default=value,
+                help=f'Set {key} true/false (default: {value})',
+            )
         elif isinstance(value, (int, float, str)):
             parser.add_argument(f'--{cli_key}', type=arg_type, default=None, help=f'Override {key} (default: {value})')
         elif isinstance(value, list):
@@ -1869,6 +1939,8 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
     :func:`parse_prior_cli_overrides` / :func:`parse_design_cli_overrides`.
     """
     run_args = dict(parsed_args)
+    design_input_path_supplied = parsed_args.get("design_input_path") is not None
+    design_args_path_supplied = bool(parsed_args.get("design_args_path"))
 
     for key, default in yaml_config.items():
         cli_value = run_args.get(key)
@@ -1885,6 +1957,8 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
         prior_from_argv, unknown_argv = parse_prior_cli_overrides(unknown_argv)
         prior_overrides.update(prior_from_argv)
         extra = parse_extra_args(unknown_argv)
+        design_input_path_supplied |= "design_input_path" in extra
+        design_args_path_supplied |= bool(extra.get("design_args_path"))
         if "central_params" in extra:
             base = _central_params_as_dict(run_args.get("central_params"))
             base.update(_central_params_as_dict(extra.pop("central_params")))
@@ -1894,6 +1968,9 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
         for key, value in extra.items():
             if value is not None:
                 run_args[key] = value
+
+    if design_args_path_supplied and not design_input_path_supplied:
+        run_args.pop("design_input_path", None)
 
     # Also catch --prior-* that argparse accepted as known extras somehow, or
     # flat prior_* keys left in run_args from YAML mistakes.

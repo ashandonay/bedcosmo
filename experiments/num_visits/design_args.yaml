@@ -1,9 +1,5 @@
-# Design arguments for num_visits experiment
-#
-# 100 designs over ugrizy, each summing to exactly 1030 visits, every band within
-# 0.75-1.25x nominal. Provenance: $SCRATCH/bedcosmo/num_visits/designs/ugrizy_100/provenance.json
-# Regenerate with:
-#   python -m bedcosmo.num_visits.design --name ugrizy_100
-labels: ["u", "g", "r", "i", "z", "y"]
+# Optional design-space YAML for grid / nominal variants (see design_args_2d.yaml).
+# Default training uses train_args
+# design_input_path: experiments/num_visits/default_design instead of this file.
 input_type: variable # variable or nominal
-input_path: $SCRATCH/bedcosmo/num_visits/designs/ugrizy_100
+input_path: null

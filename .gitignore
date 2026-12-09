@@ -51,6 +51,9 @@ Thumbs.db
 *.npy
 *.pt
 *.png
+# Committed default design pool (same layout as $SCRATCH design dirs).
+!experiments/num_visits/default_design/
+!experiments/num_visits/default_design/**
 **/mlruns
 **/notebooks
 **/plots

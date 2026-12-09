@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import datetime
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -10,7 +11,6 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import Dataset, DataLoader
 import torch.multiprocessing as mp
 
-import numpy as np
 import pandas as pd
 from scipy.stats import norm
 from urllib.request import urlopen
@@ -28,6 +28,7 @@ from tqdm import tqdm
 
 import psutil
 import gc
+from bedcosmo.artifacts import DESIGNS_FILENAME, write_designs_archive
 from bedcosmo.util import auto_seed, init_nf
 import json
 import argparse
@@ -201,8 +202,12 @@ def single_run(
         print(f'Input dim: {input_dim}, Context dim: {context_dim}')
         print(f"Cosmology: CMB\n"
               f"Target labels: {target_labels}")
-        np.save(f"{storage_path}/mlruns/{ml_info.experiment_id}/{ml_info.run_id}/artifacts/designs.npy", designs.cpu().detach().numpy())
-        mlflow.log_artifact(f"{storage_path}/mlruns/{ml_info.experiment_id}/{ml_info.run_id}/artifacts/designs.npy")
+        design_archive = (
+            Path(storage_path) / "mlruns" / ml_info.experiment_id / ml_info.run_id
+            / "artifacts" / DESIGNS_FILENAME
+        )
+        write_designs_archive(design_archive, designs.cpu().detach().numpy())
+        mlflow.log_artifact(str(design_archive))
 
     posterior_flow = init_nf(
         run_args["flow_type"],
@@ -440,4 +445,4 @@ if __name__ == '__main__':
         add_steps=args.add_steps,
         profile=args.profile,
         restart_path=args.restart_path
-    ) 
+    )

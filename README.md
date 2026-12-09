@@ -196,19 +196,25 @@ CLI arguments override YAML defaults. Unprefixed args are assumed to be for trai
 ./submit.sh train num_tracers base --initial-lr 0.0001 --total-steps 300000
 ./submit.sh train num_tracers base --train-initial-lr 0.0001 --train-total-steps 300000
 
-# Override a single prior_args YAML field (applied before the config snapshot)
-./submit.sh train num_visits empirical --prior-template-source eazy6 --prior-density-type kde
+# Select the optional EAZY6 ILR KDE before the config snapshot
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+    --flow-type NSF --prior-template-source eazy6 --prior-density-type kde
 
-# Override a design_args YAML field (value parsed as YAML; the field must already exist)
-./submit.sh train num_visits empirical --design-args-path design_args_ratio.yaml \
-    --design-input-path $SCRATCH/bedcosmo/num_visits/designs/my_designs
-./submit.sh train num_visits empirical --design-lower [50,80,170,170,140,140]
+# Select a pool, or override the bounds in a grid YAML
+./submit.sh train num_visits empirical \
+    --design-input-path "$SCRATCH/bedcosmo/num_visits/designs/my_designs"
+./submit.sh train num_visits empirical --design-args-path design_args_2d.yaml \
+    --design-lower '[50,80]'
 
 # Mix train and eval args
 ./submit.sh train num_tracers base --train-initial-lr 0.0001 --eval-grid --eval-param-pts 2000
 ```
 
 ### Key Training Parameters
+
+Boolean training flags accept an explicit value, including overrides of true
+YAML defaults: `--transform-input false`, `--verbose false`. A bare boolean
+flag still enables it (for example `--transform-input`).
 
 | Parameter | Description | Default |
 |-----------|-------------|---------|

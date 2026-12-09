@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bedcosmo.num_visits.empirical.eazy.build_prior import (
+from bedcosmo.num_visits.empirical.eazy.build_source import (
     resolve_eazy_build_selection,
 )
 from bedcosmo.num_visits.empirical.template_config import (
@@ -58,7 +58,7 @@ def test_eazy_builder_source_defaults_and_overrides():
         build_name="empirical_prior/custom",
         template_param="custom/custom.param",
     ) == ("empirical_prior/custom", "custom/custom.param")
-    with pytest.raises(ValueError, match="EAZY builder"):
+    with pytest.raises(ValueError, match="EAZY builder|No empirical prior build"):
         resolve_eazy_build_selection("desi8")
 
 

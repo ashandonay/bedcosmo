@@ -68,7 +68,9 @@ if [ $# -eq 0 ]; then
     echo "                        Reserved: --prior-args-path, --prior-flow-path (top-level train flags)."
     echo "  --design-<field> <v> - Override a design_args.yaml field; value parsed as YAML"
     echo "                        (e.g. --design-sum-lower 1000, --design-lower [50,80,170,170,140,140])."
-    echo "                        Must already be a field of the YAML. Reserved: --design-args-path."
+    echo "                        Must already be a field of the YAML."
+    echo "  --design-input-path <path> - Select a design pool .npz archive or its directory"
+    echo "  --design-args-path <path> - Select a design YAML for a pool, grid, or nominal design"
     echo "  --marginal          - (eval only) Run ONLY the marginal EIG loop (+ per-subset plots),"
     echo "                        skipping the full joint EIG pipeline. Needs --marginal-eig-subsets"
     echo "                        (or marginal_eig_subsets in eval_args.yaml). Other --marginal-* args apply."
@@ -713,6 +715,11 @@ except Exception as e:
 
         # Skip if this key was provided via CLI (CLI overrides YAML)
         if [[ -v CLI_ARGS["$key"] ]]; then
+            continue
+        fi
+
+        # An explicit design YAML takes precedence over the bundled pool default.
+        if [[ "$key" == "design-input-path" && -v CLI_ARGS["design-args-path"] ]]; then
             continue
         fi
 

@@ -7,9 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 
+from bedcosmo.artifacts import write_designs_archive
 from bedcosmo.num_visits import NumVisits
 from bedcosmo.num_visits.experiment import _required_template_rest_range, s0
+from bedcosmo.util import get_experiment_config_path
 
 
 def _bare_experiment() -> NumVisits:
@@ -40,6 +43,22 @@ def test_required_template_range_redshifts_active_filter_support():
     transmission = np.array([[0.0, 0.5, 1.0, 0.0]])
     required = _required_template_rest_range(observed_wave, transmission, z_min=0.0, z_max=1.0)
     assert required == (2000.0, 5000.0)
+
+
+def test_direct_num_visits_uses_archive_filter_order(tmp_path):
+    labels = ["y", "z", "i", "r", "g", "u"]
+    design = np.array([[190, 200, 210, 220, 110, 70]])
+    archive = write_designs_archive(tmp_path / "designs.npz", design, labels=labels)
+    prior = yaml.safe_load(get_experiment_config_path("num_visits", "prior_args_gamma.yaml").read_text())
+    experiment = NumVisits(
+        prior_args=prior,
+        design_args={"input_type": "variable", "input_path": archive},
+        cosmo_model="bb",
+        device="cpu",
+    )
+    assert experiment.filters_list == labels
+    np.testing.assert_array_equal(experiment.designs.cpu(), design)
+    np.testing.assert_array_equal(experiment.nominal_design.cpu(), [200, 200, 230, 230, 100, 70])
 
 
 def test_empirical_template_flux_applies_desi_coadd_unit_only():

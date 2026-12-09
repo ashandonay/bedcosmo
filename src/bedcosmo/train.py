@@ -32,7 +32,13 @@ import psutil
 import gc
 from bedcosmo.profiling import get_profile_depth, profile_method
 from bedcosmo.util import *
-from bedcosmo.artifacts import save_design_array
+from bedcosmo.artifacts import (
+    default_pool_design_args,
+    merge_design_overrides,
+    save_design_array,
+    snapshot_design_args,
+    snapshot_design_args_config,
+)
 import json
 import yaml
 import argparse
@@ -97,18 +103,30 @@ class Trainer:
         n_targets = getattr(
             self.experiment, "n_targets", len(self.experiment.cosmo_params)
         )
+        nf_kwargs = {}
+        if self.cosmo_exp == "num_visits" and self.experiment.prior_args.get("density_type") == "joint_pattern_flow":
+            from bedcosmo.num_visits.empirical.pattern_posterior import pattern_prior_spec
+
+            if self.run_args["flow_type"] != "MaskNSF":
+                raise ValueError("joint_pattern_flow requires flow_type=MaskNSF")
+            prior = self.experiment.sed_prior.native_flow
+            self.run_args["pattern_prior_spec"] = pattern_prior_spec(prior)
+            nf_kwargs["pattern_prior"] = prior
+        elif self.run_args["flow_type"] == "MaskNSF":
+            raise ValueError("MaskNSF requires a num_visits joint_pattern_flow prior")
         self.posterior_flow = init_nf(
             self.run_args,
             n_targets,
             self.experiment.context_dim,
             device=self.device,
-            seed=self.run_args["nf_seed"]
+            seed=self.run_args["nf_seed"],
+            **nf_kwargs,
         )
         if self.global_rank == 0:
             if not self.run_args.get("resume_id", None) and not self.run_args.get("restart_id", None):
                 self._save_design_array()
 
-            if getattr(self.experiment, "transform_input", False) and not self.run_args.get("resume_id"):
+            if getattr(self.experiment, "transform_input", False) and not getattr(self.experiment, "internal_prior_transform", False) and not self.run_args.get("resume_id"):
                 self._check_input_transform()
 
             print("MLFlow Run Info:", self.run_obj.info.experiment_id + "/" + self.run_obj.info.run_id)
@@ -1207,16 +1225,42 @@ class Trainer:
                 if self.global_rank == 0:
                     print(f"Warning: prior_args_path not set in run_args, skipping prior_args.yaml save")
             
-            # Save design_args.yaml from file path
-            if hasattr(self, 'design_args_path') and self.design_args_path is not None:
-                if not os.path.exists(self.design_args_path):
-                    raise FileNotFoundError(f"Design args file not found at {self.design_args_path}")
-                
-                design_args_artifact_path = f"{artifacts_dir}/design_args.yaml"
+            # Freeze design_args.yaml from design_args_path and/or design_input_path
+            design_args_artifact_path = f"{artifacts_dir}/design_args.yaml"
+            design_input_path = resolve_design_input_path_arg(
+                self.cosmo_exp, self.run_args.get("design_input_path")
+            )
+            design_args_path = getattr(self, "design_args_path", None)
+            if design_args_path is not None:
+                if not os.path.exists(design_args_path):
+                    raise FileNotFoundError(f"Design args file not found at {design_args_path}")
+                with open(design_args_path) as stream:
+                    design_args_doc = yaml.safe_load(stream) or {}
+                design_overrides = merge_design_overrides(
+                    design_args_doc,
+                    self.run_args.get("design_cli_overrides"),
+                    design_input_path=design_input_path,
+                )
                 snapshot_design_args_config(
-                    self.design_args_path,
+                    design_args_path,
                     design_args_artifact_path,
-                    overrides=self.run_args.get("design_cli_overrides"),
+                    overrides=design_overrides,
+                )
+                mlflow.log_artifact(design_args_artifact_path)
+                if self.verbose:
+                    print(f"Saved design_args.yaml to artifacts: {design_args_artifact_path}")
+            elif design_input_path is not None:
+                design_args_doc = default_pool_design_args()
+                design_overrides = merge_design_overrides(
+                    design_args_doc,
+                    self.run_args.get("design_cli_overrides"),
+                    design_input_path=design_input_path,
+                )
+                snapshot_design_args(
+                    design_args_artifact_path,
+                    design_args_doc,
+                    overrides=design_overrides,
+                    source_name="design_input_path",
                 )
                 mlflow.log_artifact(design_args_artifact_path)
                 if self.verbose:

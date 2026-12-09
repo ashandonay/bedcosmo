@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from bedcosmo.artifacts import (
+    load_designs_array,
     load_posterior_samples,
     load_posterior_samples_file,
     make_posterior_samples_path,
@@ -262,9 +263,11 @@ def test_save_design_array_points_design_args_at_the_frozen_pool(tmp_path):
     import yaml
 
     designs = torch.tensor([[0.1, 0.9], [0.4, 0.6]], dtype=torch.float64)
-    design_args = {"input_type": "variable", "input_path": "/somewhere/else.npy"}
+    design_args = {"input_type": "variable", "input_path": "/somewhere/else.npz", "labels": ["g", "r"]}
     path = save_design_array(tmp_path, designs, design_args)
-    np.testing.assert_array_equal(np.load(path), designs.numpy())
+    np.testing.assert_array_equal(load_designs_array(path), designs.numpy())
+    with np.load(path) as archive:
+        np.testing.assert_array_equal(archive["labels"], ["g", "r"])
     saved = yaml.safe_load((tmp_path / "design_args.yaml").read_text())
-    assert saved == {"input_type": "variable", "input_path": path}
-    assert design_args["input_path"] == "/somewhere/else.npy"
+    assert saved == {"input_type": "variable", "input_path": path, "labels": ["g", "r"]}
+    assert design_args["input_path"] == "/somewhere/else.npz"

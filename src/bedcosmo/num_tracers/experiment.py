@@ -23,7 +23,7 @@ import getdist
 import math
 import inspect
 from bedcosmo.profiling import profile_method
-from bedcosmo.artifacts import resolve_design_input_path
+from bedcosmo.artifacts import load_designs_array, resolve_design_input_path
 from bedcosmo.num_tracers.lya import (
     LYA_FOREST_FRACTION,
     budget_tracers,
@@ -446,14 +446,14 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         if input_type == "nominal":
             design_pts = self.nominal_design.unsqueeze(0)  # Add batch dimension
         elif input_type == "variable":
-            # A design dir resolves to its designs.npy, for direct callers too.
+            # A design dir resolves to its designs.npz, for direct callers too.
             input_path = resolve_design_input_path(input_path)
             if input_path is not None:
                 if not os.path.exists(input_path):
                     raise FileNotFoundError(f"input_path not found: {input_path}")
                 self._check_pool_accounting(input_path)
 
-                input_designs_array = np.load(input_path)
+                input_designs_array = load_designs_array(input_path)
                 # Convert to tensor
                 design_pts = torch.tensor(
                     input_designs_array, device=self.device, dtype=torch.float64
@@ -550,7 +550,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
 
         The same fractions mean a different allocation in each accounting, and nothing
         downstream would notice. Pools written by ``bedcosmo.num_tracers.design`` record
-        theirs in ``provenance.json`` beside ``designs.npy``; a pool without one is
+        theirs in ``provenance.json`` beside ``designs.npz``; a pool without one is
         accepted as it always was.
         """
         prov = os.path.join(os.path.dirname(input_path), "provenance.json")

@@ -202,7 +202,7 @@ def nf_loss(
             print(f"Using chunk_size = {chunk_size}")
 
     # Transform to unconstrained space if needed
-    if experiment.transform_input:
+    if experiment.transform_input and not getattr(experiment, "internal_prior_transform", False):
         y_flat = experiment.params_to_unconstrained(flattened_samples)
     else:
         y_flat = flattened_samples
@@ -816,6 +816,8 @@ class LikelihoodDataset(Dataset):
         sed_prior = getattr(self.experiment, "sed_prior", None)
         if sed_prior is not None:
             use_flow = sed_prior.uses_flow_prior()
+            if getattr(self.experiment, "internal_prior_transform", False):
+                return {"joint": sed_prior.log_prob(samples, param_names=self.experiment.cosmo_params, use_flow=True)}
             if getattr(self.experiment, "transform_input", False):
                 if use_flow:
                     # Gaussianized-flow-direct: score the prior at y = T(theta) with
