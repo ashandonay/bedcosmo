@@ -69,6 +69,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.source == "eazy" and args.method == "spline":
         parser.error("The direct-fit spline requires a DESI-learned template source")
+    if args.method == "spline" and args.no_z_filter:
+        parser.error("Spline selection uses the redshift bounds saved by build_source")
     if args.source == "desi":
         if args.template_source is not None or args.n_max is not None:
             parser.error("--template-source and --n-max apply only to EAZY sources")
@@ -237,10 +239,12 @@ def main() -> None:
         if args.bandwidth is not None:
             command.extend(("--bandwidth", str(args.bandwidth)))
     else:
-        if args.no_z_filter:
-            parser.error("Spline selection uses the redshift bounds saved by build_source")
-        if args.max_chi2_dof is not None:
-            parser.error("Spline selection uses the quality cut saved by build_source")
+        if (
+            source_complete
+            and args.max_chi2_dof is not None
+            and args.max_chi2_dof != source_metadata["selection"]["max_chi2_dof"]
+        ):
+            parser.error("--max-chi2-dof must match the existing DESI source quality cut")
         script = Path(__file__).resolve().parents[4] / "scripts" / "build_joint_prior_impl.py"
         if not script.is_file():
             parser.error(f"Spline builder is missing from this checkout: {script}")

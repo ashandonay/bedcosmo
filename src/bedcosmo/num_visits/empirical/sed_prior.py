@@ -19,6 +19,7 @@ from .paths import (
     SED_PRIOR_KDE_NATIVE_FILENAME,
     TEMPLATE_BANK_SUBDIR,
     get_prior_build_dir,
+    get_scratch_root,
 )
 
 EMPIRICAL_ARTIFACT_DIR = "empirical"
@@ -133,7 +134,10 @@ def resolve_prior_dir(
             raw = prior_args.get("prior_dir")
     if _is_null_path(raw):
         return get_prior_build_dir()
-    return Path(os.path.expandvars(os.path.expanduser(str(raw)))).resolve()
+    path = str(raw)
+    if path.startswith("$SCRATCH/"):
+        path = str(get_scratch_root() / path[len("$SCRATCH/") :])
+    return Path(os.path.expandvars(os.path.expanduser(path))).resolve()
 
 
 def resolve_runtime_prior_root(

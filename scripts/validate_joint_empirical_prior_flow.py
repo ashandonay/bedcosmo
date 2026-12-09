@@ -183,17 +183,22 @@ def validate(flow_path, output_dir, *, n_samples=20000, seed=991):
     fig, axes = plt.subplots(2, 4, figsize=(15, 7), layout="constrained")
     for ax, (m, group) in zip(axes.flat, sorted(flow.groups.items())):
         values = np.asarray(group["history"])
+        ax.set_title(f"{m} active templates")
+        if not len(values):
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.text(0.5, 0.5, "No held-out rows", ha="center", va="center", transform=ax.transAxes)
+            continue
         ax.plot(values, color="#b14988")
         ax.plot(values.argmin(), values.min(), "o", color="black")
         ax.set(
-            title=f"{m} active templates",
             xlabel="Epoch",
             ylabel="Validation NLL (standardized logits)",
         )
         ax.grid(alpha=0.15)
     for ax in axes.flat[len(flow.groups) :]:
         ax.set_visible(False)
-    fig.suptitle("NF checkpoint selection on independent joint-KDE validation draws")
+    fig.suptitle("Prior flow validation by active-template count")
     for ext in ["png", "pdf"]:
         fig.savefig(output_dir / f"nf_training.{ext}", dpi=170)
     plt.close(fig)

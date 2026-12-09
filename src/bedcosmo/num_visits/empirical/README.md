@@ -7,9 +7,11 @@ experiment. The supported source families are trained on DESI galaxy spectra:
 - direct-DESI builds (`desi4`, `desi6`, `desi8`, and other configured ranks)
   learn nonnegative component spectra before fitting the population coefficients.
 
-Each source produces the same runtime interface: an ILR coefficient prior, an
-overall flux scale, redshift, a spectral-template bank, and optional prior
-normalizing flows consumed by `NumVisits` (`cosmo_model: empirical`).
+Each source produces fitted coefficients, log amplitude, redshift, and a
+spectral-template bank. The density build turns those inputs into a prior for
+`NumVisits` (`cosmo_model: empirical`). The default is the DESI8 joint spline
+under `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/`, with `~/scratch`
+as the fallback scratch root.
 
 A direct joint-pattern spline can be built into `<source>/joint_prior/`. The
 completed `joint_prior_flow.pt` is also saved in `<source>/` beside
@@ -52,6 +54,8 @@ the source needs raw spectra. `--max-spectra` controls creation of a missing
 matrix, and `--n-max` bounds EAZY spectra per patch. If a source is already
 complete, source-building options are rejected rather than silently ignored.
 Use source-specific `build_source` commands for manual stage reruns.
+For a fresh DESI spline build, use `--max-chi2-dof` to set the source quality cut.
+When reusing a source, the spline uses the saved cut and rejects a conflicting value.
 
 ```bash
 python -m bedcosmo.num_visits.empirical.build_prior \
@@ -66,12 +70,11 @@ and template snapshot under `joint_prior/`. Both use the same source build;
 the direct spline uses the source's recorded redshift bounds, which also define
 the template extrapolation range. Endpoint observations are moved inward by a
 small recorded numerical tolerance for the bounded logit transform.
-physical-space triangles and Gaussianized DESI, KDE and spline-sample triangles
+Physical-space triangles and Gaussianized DESI, KDE and spline-sample triangles
 are saved in `joint_prior/`. Gaussian triangles for each active-template count
 are under `joint_prior/gaussianized_by_active_count/`; the root-level Gaussian
 triangles show the most populous training group. Atoms have no continuous
 Gaussian coordinates and are omitted.
-the direct DESI KDE and spline read its recorded redshift and quality selection.
 For an EAZY coefficient build, use `--source eazy --method kde`. The direct-fit
 spline currently requires a DESI-learned source.
 
@@ -89,7 +92,7 @@ The completed directory contains a BED config: `prior_args.yaml` for KDE and
 
 ### Prior methods
 
-The standard empirical prior uses an ILR transform for template fractions and
+The optional ILR backends use an ILR transform for template fractions and
 fits a KDE or normalizing flow in the resulting fixed-dimensional coordinates.
 Exact zero fractions are smoothed before the ILR transform. This remains the
 optional `flow` backend.
@@ -102,7 +105,7 @@ exact inactive zeros and singleton patterns; `MaskNSF` is its full-parameter
 posterior backend. The two methods share the fitted DESI/EAZY source and
 templates, but use different density representations and posterior models.
 
-**Production parameterization:** isometric log-ratios (ILR) — the centered
+**ILR parameterization:** isometric log-ratios — the centered
 log-ratios \(f_k^{\mathrm{clr}} = \log a_k -
 \mathrm{mean}_j\log a_j\) expressed in an orthonormal basis of their sum-zero
 hyperplane. A bank of \(K\) components gives \(K-1\) full-rank shape
@@ -239,10 +242,11 @@ Train against that build with the same `cosmo_model: empirical`, overriding the
 template bank via CLI (or the matching fields in `prior_args_empirical.yaml`):
 
 ```bash
-./submit.sh train num_visits empirical --prior-template-source eazy6
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+  --flow-type NSF --prior-template-source eazy6
 ```
 
-The checked-in BED configuration uses `template_source: desi8` with
+The optional ILR configuration uses `template_source: desi8` with
 `reduced_templates: null`. The EAZY builder itself still defaults to EAZY12.
 For a direct-DESI build, use its directory name (for example
 `--prior-template-source desi6`). Its `prior_args.yaml` supplies the template
@@ -1085,6 +1089,9 @@ provenance; writes its own `build_provenance.json`, `request.json` and `build.lo
 and fingerprints source and output artifacts. The `joint_prior/` output must
 be new; on success the checkpoint is also saved as `<source>/joint_prior_flow.pt`
 beside the KDE. The builder does not rerun NMF, coefficient fitting or template extension.
+An active-count group without eligible validation rows keeps its training rows
+and uses the final epoch. Its provenance records zero validation rows and no
+validation NLL.
 `source_prior_args.yaml` preserves the upstream ILR configuration as history;
 it is not a runtime configuration for the alternative method.
 
@@ -1122,8 +1129,8 @@ For full-parameter training with the complete scratch build:
 `a1..a8, log_c_scale, z` parameter names and template normalization. The
 posterior predicts a categorical pattern and a conditional Gaussian-coordinate
 flow for each active count; singleton patterns retain exact point masses.
-Gaussianization is internal to this posterior, so `transform_input` must stay
-false and `target_params` must include the complete row. A fixed visits/magnitude
+Gaussianization is internal to this posterior with `transform_input: true`,
+and `target_params` must include the complete row. A fixed visits/magnitude
 normalization conditions the networks; it does not alter parameter densities.
 The prior is sampled from its saved NF into the GPU pool, and both prior and
 posterior are scored in the same physical mixed measure for joint EIG. The
@@ -1134,7 +1141,7 @@ guide reconstruction independent of external prior files.
 
 ## `NumVisits` integration (`empirical`)
 
-### Config
+### ILR config
 
 - **Parameters:** taken at runtime from the KDE artifact’s `feature_names` (not hardcoded from `models.yaml`). DESI8 uses `f1`…`f7`, `log_c_scale`, `z`; EAZY12 uses `f1`…`f11`, `log_c_scale`, `z`; EAZY6 uses `f1`…`f5`, `log_c_scale`, `z`.
 - **Prior build dir:** [`prior_args_empirical.yaml`](../../../../experiments/num_visits/prior_args_empirical.yaml). Set `template_source` to an EAZY selector (`eazy12` or `eazy6`) or the name of a direct-DESI build with `prior_args.yaml` (such as `desi4`, `desi6`, or `desi8`). For EAZY only, optional `reduced_templates` accepts `null` or `"t7,t10"`. Direct-DESI metadata is read from the selected build directory and validated against its template files. Trained runs load the frozen copies from `artifacts/empirical/`.
@@ -1142,15 +1149,18 @@ guide reconstruction independent of external prior files.
 ```yaml
 template_source: desi8       # or eazy12 / eazy6
 reduced_templates: null      # EAZY only: e.g. "t7,t10"
-density_type: flow           # {flow (default), kde}; flow needs sed_prior_flow_*.pt in prior_dir
+density_type: flow           # flow needs sed_prior_flow_*.pt in prior_dir; kde also available
 ```
 
 CLI overrides:
 
 ```bash
-./submit.sh train num_visits empirical --prior-template-source eazy6
-./submit.sh train num_visits empirical --prior-reduced-templates t7,t10
-./submit.sh train num_visits empirical --prior-density-type kde
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+  --flow-type NSF --prior-template-source eazy6
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+  --flow-type NSF --prior-template-source eazy12 --prior-reduced-templates t7,t10
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+  --flow-type NSF --prior-density-type kde
 ```
 
 Any `prior_args.yaml` field can be overridden with `--prior-<field>` (dashes for
@@ -1186,7 +1196,7 @@ python -m bedcosmo.num_visits.empirical.diagnose_transform_input \
 
 Writes physical \((a_k, \log s, z)\) and post-transform Gaussian triangles.
 
-### Submit training
+### Submit training with the default joint spline
 
 ```bash
 ./submit.sh train num_visits empirical
@@ -1310,7 +1320,9 @@ provenance, and the native and gaussianized KDEs. For T1+T7 the prior has three
 features: one ILR shape coordinate, `log_c_scale`, and `z`. Train with:
 
 ```bash
-./submit.sh train num_visits empirical --prior-reduced-templates t1,t7
+./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
+  --flow-type NSF --prior-template-source eazy12 --prior-reduced-templates t1,t7 \
+  --prior-density-type kde
 ```
 
 The prior is conditioned on passing the cohort discovery thresholds; it does

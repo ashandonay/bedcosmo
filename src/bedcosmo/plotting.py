@@ -20,10 +20,13 @@ from bedcosmo.util import (
     NF_SERIES_LINE_STYLES,
 )
 from bedcosmo.artifacts import (
+    load_designs_array,
     load_eig_data_file,
     load_posterior_samples_file,
     resolve_eig_step,
     parse_eig_for_posterior,
+    read_design_pool_labels,
+    resolve_design_input_path,
     nominal_grid_eig,
     nominal_value,
     added_nominal_row,
@@ -2546,7 +2549,7 @@ class RunPlotter(BasePlotter):
         Args:
             design_args (dict or str, optional): Design arguments dictionary or path to YAML file.
                 If None and designs_file is None, will try to load from run artifacts.
-            designs_file (str, optional): Path to .npy file containing designs array.
+            designs_file (str, optional): Path to a design .npz archive or its directory.
                 If None, designs will be loaded/generated from design_args or run artifacts.
             mode (str, optional): Plotting mode. "parallel" for parallel coordinates, "spatial" for spatial plots.
                 If None, auto-selects based on dimensionality (parallel if n_dims > 4, else spatial).
@@ -2573,18 +2576,16 @@ class RunPlotter(BasePlotter):
         # Load designs
         if designs_file is not None:
             # Load from file
-            resolved_path = designs_file if os.path.isabs(designs_file) else os.path.abspath(designs_file)
-            if not os.path.exists(resolved_path):
-                raise FileNotFoundError(f"Designs file not found: {resolved_path}")
-            designs = np.load(resolved_path)
-            if not isinstance(designs, np.ndarray):
-                designs = np.asarray(designs)
+            resolved_path = resolve_design_input_path(designs_file)
+            designs = load_designs_array(resolved_path)
             if designs.ndim == 1:
-                designs = designs.reshape(-1, 1)
+                designs = designs.reshape(1, -1)
             elif designs.ndim != 2:
                 raise ValueError("Designs must be 1D or 2D (n_designs, n_dims).")
             
             # Get labels if not provided
+            if labels is None:
+                labels = read_design_pool_labels(resolved_path)
             if labels is None:
                 n_dims = designs.shape[1]
                 axes_labels = [f'Dim {i+1}' for i in range(n_dims)]

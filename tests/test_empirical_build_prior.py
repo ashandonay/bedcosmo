@@ -89,6 +89,39 @@ def test_spline_uses_saved_selection(source, monkeypatch):
         build_prior.main()
 
 
+def test_spline_uses_custom_quality_cut_from_fresh_source(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "desi8"
+    matrix = tmp_path / "matrix.npz"
+    matrix.touch()
+    calls = []
+
+    def run(command, *, check):
+        assert check
+        calls.append(command)
+        if command[2] == "bedcosmo.num_visits.empirical.desi.build_source":
+            cut = float(command[command.index("--max-chi2-dof") + 1])
+            source.mkdir()
+            (source / "desi_eazy_empirical_weights.csv").touch()
+            (source / "prior_args.yaml").touch()
+            (source / "build_provenance.json").write_text(json.dumps({
+                "kind": "direct_desi_empirical_sed_prior_build",
+                "selection": {"max_chi2_dof": cut},
+            }))
+
+    monkeypatch.setattr(build_prior.subprocess, "run", run)
+    args = ["build_prior", "--source", "desi", "--method", "spline", "--prior-dir", str(source)]
+    monkeypatch.setattr(sys, "argv", [*args, "--training-matrix", str(matrix), "--max-chi2-dof", "1.3"])
+    build_prior.main()
+    assert calls[0][calls[0].index("--max-chi2-dof") + 1] == "1.3"
+    assert calls[1][1].endswith("/scripts/build_joint_prior_impl.py")
+
+    monkeypatch.setattr(sys, "argv", [*args, "--max-chi2-dof", "1.4"])
+    with pytest.raises(SystemExit, match="2"):
+        build_prior.main()
+    assert "must match the existing DESI source quality cut" in capsys.readouterr().err
+    assert len(calls) == 2
+
+
 def test_eazy_spline_is_rejected(source, monkeypatch):
     monkeypatch.setattr(
         sys,

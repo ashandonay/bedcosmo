@@ -19,7 +19,11 @@ from speclite import filters as speclite_filters
 from astropy.constants import h, c
 import getdist
 from bedcosmo.profiling import profile_method
-from bedcosmo.artifacts import load_designs_array, resolve_design_input_path
+from bedcosmo.artifacts import (
+    load_designs_array,
+    resolve_design_args_input_path,
+    resolve_design_input_path,
+)
 from bedcosmo.util import (
     _central_params_as_dict,
     get_experiment_config_path,
@@ -192,6 +196,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             flow_squash_params=flow_squash_params,
         )
 
+        design_args = resolve_design_args_input_path(design_args) or {}
         self.filters_list = design_args.get("labels", ["u", "g", "r", "i", "z", "y"])
         self.design_labels = self.filters_list
         self.num_filters = len(self.filters_list)

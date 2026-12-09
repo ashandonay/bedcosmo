@@ -25,13 +25,13 @@ The Bayesian experimental design problem has three components:
 
 ## Design Space (`design_args.yaml`)
 
-The design configuration controls which filters are varied and how the grid of candidate designs is built. Training defaults include `design_input_path: experiments/num_visits/default_design` in `train_args.yaml` (100 ugrizy designs summing to 1030 visits, each band within 0.75–1.25x nominal). Override with `--design-input-path`. Grid / nominal runs pass `--design-args-path` to a variant YAML below (no default `design_args_path`).
+The design configuration controls which filters are varied and how the grid of candidate designs is built. Training defaults include `design_input_path: experiments/num_visits/default_design` in `train_args.yaml` (100 ugrizy designs summing to 1030 visits, each band within 0.75–1.25x nominal). An explicit `--design-args-path` takes precedence over the bundled pool. An explicit `--design-input-path` selects the pool even when the design YAML includes grid bounds. For a grid or the nominal design alone, pass just `--design-args-path` with a variant YAML below.
 
 | Field                | Type              | Description |
 |----------------------|-------------------|-------------|
-| `labels`             | list of strings   | Filter bands in the experiment (e.g. `["u","g","r","i","z","y"]`), in design-column order. Required for grid / bare-`.npy` pools. When `input_path` points at a `designs.npz` (or a design directory), embedded archive labels replace this field so the pool and band list stay paired. Filters not listed are not observed at all: the forward model, nominal design and flow context only cover the listed bands. |
+| `labels`             | list of strings   | Filter bands in the experiment (e.g. `["u","g","r","i","z","y"]`), in design-column order. Embedded archive labels take precedence. The forward model, nominal design and flow context only cover the listed bands. |
 | `input_type`         | string            | `"variable"` builds a grid over the bands; `"nominal"` uses a single fixed design equal to the fiducial visit counts. |
-| `input_path` | string or null    | Path to a design directory (holding `designs.npz`) or to a `.npz` / `.npy` of explicit points. Default training sets this via `design_input_path` rather than a design_args YAML. When set, the grid parameters below are ignored. The old name `input_designs_path` is still accepted. |
+| `input_path` | string or null    | Path to a design `.npz` archive containing a `designs` array, or to a directory holding `designs.npz`. Default training selects the bundled archive via `design_input_path`. When set, the grid parameters below are ignored. The old name `input_designs_path` is still accepted. |
 | `step`               | float or list     | Grid spacing for each filter. A scalar applies to all filters; a list sets per-filter spacing. |
 | `lower`              | float or list     | Lower bound on visits for each filter (scalar or per-filter list). |
 | `upper`              | float or list     | Upper bound on visits for each filter (scalar or per-filter list). |
@@ -55,7 +55,7 @@ For a fixed-budget pool too sparse or too large for a Cartesian grid, generate e
 - `designs.png`: a parallel-coordinates plot
 - `provenance.json`: generation audit — command and parsed args, git commit and dirty flag, creation time, bands, nominal, budget, per-band bounds, array shape and sha256
 
-Pass a generated pool with `--design-input-path` (or set `design_input_path` in train_args). Embedded labels set the experiment bands. A training run freezes the archive as `designs.npz` and copies `provenance.json` to `design_provenance.json`.
+Pass a generated pool with `--design-input-path` (or set `design_input_path` in train_args). Embedded labels set the experiment bands for both the launcher and direct `NumVisits` construction. A training run copies the archive intact to `designs.npz` and copies `provenance.json` to `design_provenance.json`.
 
 The stock default is `design_input_path: experiments/num_visits/default_design`. Rebuild it in place with:
 
@@ -126,7 +126,7 @@ Each parameter entry contains:
 - **`prior_args_bbt.yaml`** -- the gamma `z` prior plus a broad `T ~ Uniform(4000, 10000)` K (for `bbt`). Band normalization lets `T` span a wide color range without cool sources dropping out of the LSST bands.
 - **`prior_args_bbtm.yaml`** -- the gamma `z` prior plus `T ~ Uniform(4000, 10000)` K and `M_ref ~ Uniform(-22, -20)` (for `bbtm`). `M_ref` is the rest-frame AB absolute magnitude at `ref_wavelength`; under `norm_mode: monochromatic` the SED amplitude is pinned to it, so brightness (`M_ref`) and color (`T`) are decoupled and cooling does not dim the source in-band. The range straddles a bright super-L* galaxy (-22) and a fainter one (-20); `M* ~ -21` for the local luminosity function.
 - **`prior_args_joint.yaml`** -- the default joint-pattern spline prior over physical fractions, log amplitude and redshift, used with `MaskNSF` and `transform_input: true`.
-- **`prior_args_empirical.yaml`** -- the empirical SED prior over ILR features (`f1..f_{K-1}`, `log_c_scale`, `z`). Select an EAZY bank with `template_source: {eazy12, eazy6}` or a direct-DESI build by its directory name (for example `desi4`, `desi6`, or `desi8`); direct-DESI metadata is loaded from that build's `prior_args.yaml`. EAZY also supports optional `reduced_templates: "t7,t10"` (default `null` = full bank). `density_type` selects `{kde, flow}` and **defaults to `flow`**. See the [Cosmology Models](#cosmology-models-modelsyaml) section (`empirical`) for details.
+- **`prior_args_empirical.yaml`** -- the optional ILR prior over `f1..f_{K-1}`, `log_c_scale`, and `z`. Select an EAZY bank with `template_source: {eazy12, eazy6}` or a direct-DESI build by its directory name (for example `desi4`, `desi6`, or `desi8`). EAZY also supports `reduced_templates: "t7,t10"` (`null` selects the full bank). This YAML selects `density_type: flow`; use `kde` to select the ILR KDE. See [Optional ILR backends](#optional-ilr-backends).
 
 ## Likelihood Model
 
@@ -221,8 +221,8 @@ For the blackbody models (`bb`, `bbt`, `bbtm`):
 
 For the `empirical` model:
 
-1. Draw a feature row `(f1..f11, log_c_scale, z)` from the empirical SED prior (`sed_prior.sample_batch`; KDE or flow per [`prior_args_empirical.yaml`](prior_args_empirical.yaml)) and record each parameter as a `Delta` sample site.
-2. Decode to physical SED quantities `(a, log_c_scale, z)` and compute mean magnitudes `mu` via the template mixture (§1b).
+1. Draw a row of template fractions, `log_c_scale`, and `z` from the default DESI8 joint spline via `sed_prior.sample_batch` and record each parameter as a `Delta` sample site. The optional ILR backends draw log-ratio coordinates and decode them to fractions.
+2. Compute mean magnitudes `mu` from the physical SED and the template mixture (§1b).
 
 Both variants then share the same noise model:
 
@@ -232,7 +232,7 @@ Both variants then share the same noise model:
 
 Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair. Each pair renders the postage stamp of §2, which makes NMC slower here than for num_tracers.
 
-NMC gives the **joint** EIG over every sampled parameter. It does not give the EIG on a subset such as `z` alone, with the SED parameters as nuisances (the focused-target EIG the empirical model reports): that needs `p(y | z, d)`, itself an integral over the nuisances given `z`. Use the flow for it.
+NMC gives the **joint** EIG over every sampled parameter. For EIG on a subset such as `z` alone, use a focused guide with an ILR prior. This task requires integrating over the SED parameters given `z`.
 
 ## Cosmology Models (`models.yaml`)
 
@@ -243,40 +243,33 @@ Defines which parameters belong to each named training variant. `train_args.yaml
 | `bb` | `z` | Blackbody (fixed T, bolometric) | Analytic gamma on `z` |
 | `bbt` | `z`, `T` | Blackbody (band-normalized, fixed `M_ref`) | Analytic gamma + uniform `T` |
 | `bbtm` | `z`, `T`, `M_ref` | Blackbody (band-normalized) | Analytic gamma + uniform `T` + uniform `M_ref` |
-| `empirical` | `f1`…`f_{K-1}`, `log_c_scale`, `z` (ILR; K from `template_source` / `reduced_templates`) | EAZY template mixture | Empirical SED prior — KDE or normalizing flow (`artifacts/empirical/`; rebuild with `--parameterization ilr`) |
+| `empirical` | Template fractions `a1`…`a8`, `log_c_scale`, `z` by default | DESI template mixture by default | DESI8 joint spline by default, with optional ILR KDE and flow backends |
 
-Example:
+### Optional ILR backends
 
-```yaml
-empirical:
-  parameters: [f1, ..., f11, log_c_scale, z]  # ILR coords → a1..a12 weights
-  latex_labels: ["$a_1$", ..., "$z$"]
-```
-
-For `empirical`, choose the SED bank with `template_source` / `reduced_templates`
+For ILR runs, choose the SED bank with `template_source` / `reduced_templates`
 in [`prior_args_empirical.yaml`](prior_args_empirical.yaml) (or
-`--prior-template-source` / `--prior-reduced-templates`), and the prior density with
-`density_type` — a strict enum `{kde, flow}` that **defaults to `flow`**. Both
-are fit to the DESI/EAZY template weights by `src/bedcosmo/num_visits/empirical/`:
+`--prior-template-source` / `--prior-reduced-templates`). Pass `--prior-args-path
+prior_args_empirical.yaml --flow-type NSF` to select the ILR configuration and its
+continuous posterior, or use a generated KDE prior YAML. These backends represent
+the fractions with `K-1` log-ratio coordinates:
 
-- **`flow` (default)** — a trained normalizing flow over the ILR features. Empirical runs **require** the trained flow checkpoints (`sed_prior_flow_native.pt`, plus `sed_prior_flow_gaussianized.pt` when `transform_input=True`) under `$SCRATCH/bedcosmo/num_visits/empirical_prior/<variant>/` (e.g. `eazy12/` or `eazy12-t7-t10/`); they are snapshotted into each run's `artifacts/empirical/`. Train them (~10 min, CPU, both at once) with `./scripts/train_prior_flow.sh --space both`.
-- **`kde`** — a masked KDE (`sed_prior_kde_native.joblib`); the legacy/fallback path.
+- **`flow`** uses a trained normalizing flow over the ILR features. Train the native and Gaussianized checkpoints with `python -m bedcosmo.num_visits.empirical.train_sed_prior_flow --space both`.
+- **`kde`** uses the fitted ILR density in `sed_prior_kde_native.joblib`.
 
 Either way, training draws from a GPU-resident pool of prior samples (drawn from the flow, or KDE samples) and integrates the template SEDs on the GPU. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
 
 ### Joint-pattern empirical default
 
-`prior_args_joint.yaml` selects the DESI8 joint-pattern NF build using
-`density_type: joint_pattern_flow`. Its public parameters are the physical
-fractions `a1..a8`, `log_c_scale`, and `z`; exact inactive zeros and singleton
-atoms are preserved. This backend requires `flow_type: MaskNSF`, all target
-parameters, and uses `transform_input: true`:
+The default [`prior_args_joint.yaml`](prior_args_joint.yaml) selects the DESI8
+joint spline under `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/`. With
+`SCRATCH` unset it uses `~/scratch`. The public parameters are the physical
+fractions `a1..a8`, `log_c_scale`, and `z`, with exact inactive zeros and singleton
+atoms. The training defaults select `MaskNSF`, all target parameters, and
+`transform_input: true`:
 
 ```bash
-./submit.sh train num_visits empirical \
-  --prior-args-path prior_args_joint.yaml \
-  --flow-type MaskNSF --transform-input true \
-  --total-steps 88000 --n-particles-per-device 25
+./submit.sh train num_visits empirical
 ```
 
 The posterior learns a categorical activation-pattern distribution conditioned
@@ -290,17 +283,14 @@ weights, masks, bounds and normalization constants are embedded in checkpoints.
 The run also snapshots the source prior, KDE inputs, build provenance and bank
 under `artifacts/empirical/`.
 
-This is an alternative backend; the existing ILR configuration remains the
-default. Its mixed categorical/continuous posterior architecture differs from
-the ordinary ILR flow. The older continuous k-NN marginal-EIG estimator is not
-applicable to this backend's atoms and simplex faces. Use joint EIG for these
-initial comparisons.
+Use joint EIG with the joint spline. The continuous k-NN marginal estimator
+requires the optional ILR backend.
 
 ## Marginal EIG over parameter subsets (`eval_args.yaml`)
 
 In addition to the joint EIG over all cosmological parameters, evaluation can
 compute the **marginal EIG** over a chosen subset `S` of parameters,
-marginalizing over the rest. For the `empirical` model this is useful to ask,
+marginalizing over the rest. For the `empirical` model with an ILR prior this is useful to ask,
 e.g., how informative a design is about `log_c_scale` and `z` alone while
 marginalizing the SED mixture weights `f_i`.
 
@@ -311,7 +301,7 @@ EIG_S(d) = H[p(θ_S)] − E_y[ H[ q(θ_S | y, d) ] ]
 ```
 
 Because the trained guide `q(θ|y,d)` is a joint normalizing flow and the
-empirical prior is a joint density (normalizing flow by default, or KDE),
+ILR prior is a joint density (normalizing flow or KDE),
 neither marginal is available in closed form.
 Both entropies are estimated from samples in **physical** parameter space with a
 k-nearest-neighbor (Kozachenko–Leonenko) estimator (`src/bedcosmo/entropy.py`).

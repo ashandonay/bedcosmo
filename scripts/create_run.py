@@ -75,7 +75,7 @@ def _parse_args():
         "--design-input-path",
         type=str,
         default=None,
-        help="Design pool directory or .npz/.npy (train_args design_input_path)",
+        help="Design pool .npz archive or its directory (train_args design_input_path)",
     )
     parser.add_argument("--prior-flow-path", type=str, default=None)
     parser.add_argument("--ref-cov", type=str, default=None)

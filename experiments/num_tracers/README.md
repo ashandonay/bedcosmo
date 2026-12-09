@@ -59,7 +59,7 @@ The Lya QSO bin keeps the dataset's own counts (dr1: 1,062,223 observed) in ever
 |----------------------|-----------------|-------------|
 | `labels`             | list of strings | Target classes in the design, always `["BGS","LRG","ELG","QSO"]`. |
 | `input_type`         | string          | `"variable"` builds a grid (or loads a file); `"nominal"` uses the single DESI nominal split. |
-| `input_path` | string or null  | **Absolute** path to a design directory (holding `designs.npz`, as written by `bedcosmo.num_tracers.design`) or to a `.npz` / `.npy` of explicit designs, shape `(n_designs, 4)` or `(4,)`. When set, every grid field below is ignored — the file *is* the design pool. The old name `input_designs_path` is still accepted. |
+| `input_path` | string or null  | Path to a design `.npz` archive containing a `designs` array of shape `(n_designs, 4)` or `(4,)`, or to a directory holding `designs.npz`. When set, the grid fields are ignored. The old name `input_designs_path` is still accepted. |
 | `step`               | float or list   | Per-class grid spacing. |
 | `lower`              | float or list   | Per-class lower bound (inclusive). |
 | `upper`              | float or list   | Per-class upper bound (**exclusive**, via `np.arange`). |
@@ -82,6 +82,8 @@ The Lya QSO bin keeps the dataset's own counts (dr1: 1,062,223 observed) in ever
 Use `bedcosmo.num_tracers.design` (the num_tracers counterpart of `bedcosmo.num_visits.design`). It writes a design directory `$SCRATCH/bedcosmo/num_tracers/designs/<name>/` (`--designs-dir`) holding `designs.npz` (fractions + tracer labels), a `designs.png` plot (`--no-plot` to skip) and `provenance.json` (command and parsed args, git commit and dirty flag, creation time, array shape and sha256). A design directory is never overwritten. To use it, point a design_args YAML's `input_path` at the directory, or pass `--design-input-path <dir>` at submission. A training run freezes the archive as `designs.npz` and copies `provenance.json` to `design_provenance.json`.
 
 Global flags (`--dataset`, `--designs-dir`, `--no-plot`) go **before** the subcommand; mode flags go after.
+
+At submission, `--design-input-path` overrides the pool in the selected design YAML even when it also defines grid bounds. A nominal-only YAML cannot be combined with a pool.
 
 ### `pool` — one multi-design pool (preferred)
 

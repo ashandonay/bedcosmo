@@ -83,10 +83,10 @@ def test_no_emulators_is_a_no_op(stub, capsys):
 def _pool(tmp_path, accounting):
     import json
     import numpy as np
-    np.save(tmp_path / "designs.npy", np.array([[0.25, 0.25, 0.25, 0.25]]))
+    np.savez(tmp_path / "designs.npz", designs=np.array([[0.25, 0.25, 0.25, 0.25]]))
     prov = {"args": {} if accounting is None else {"lya_accounting": accounting}}
     (tmp_path / "provenance.json").write_text(json.dumps(prov))
-    return str(tmp_path / "designs.npy")
+    return str(tmp_path / "designs.npz")
 
 
 def test_pool_built_for_another_accounting_is_refused(stub, tmp_path):

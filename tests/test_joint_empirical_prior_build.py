@@ -28,6 +28,8 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
         [a, 1 - a, np.zeros(200), rng.uniform(3, 5, 200), rng.uniform(0.2, 1, 200)]
     )
     rows = np.vstack([rows, [0, 0.2, 0.8000000000000002, 4, 0.6]])
+    if direct_steps:
+        rows = np.vstack([rows, [0, 1, 0, 3.7, 0.4], [0, 1, 0, 4.8, 0.8]])
     table = pd.DataFrame(rows, columns=["a1", "a2", "a3", "log_c_scale", "z"])
     table["quality_pass"] = True
     table.to_csv(source / "desi_eazy_empirical_weights.csv", index=False)
@@ -47,7 +49,7 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
             "prior_z_min": float(np.nextafter(rows[:, -1].min(), np.inf)),
             "prior_z_max": 1,
             "max_chi2_dof": 1.5,
-            "n_prior_quality_pass": 201,
+            "n_prior_quality_pass": len(rows),
         },
         "template": {"rank": 3, "template_param": "desi3.param"},
         "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
@@ -68,6 +70,11 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
     assert report["runtime"]["bed_supported"] is True
     if direct_steps:
         np.testing.assert_allclose([report["redshift_support"]["lower"], report["redshift_support"]["upper"]], [provenance["selection"]["prior_z_min"], 1])
+        group = report["nf"]["groups"][1]
+        assert group["n_train"] == 2
+        assert group["n_validation"] == 0
+        assert group["best_nll"] is None
+        assert group["selected_epoch"] == group["epochs"] == 2
     assert report["nf"]["training_source"] == ("observed_rows" if direct_steps else "kde_draws")
     for name, contents in before.items():
         assert (source / name).read_bytes() == contents
@@ -90,6 +97,9 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
         assert fitted["bandwidth"] == 0.1
     loaded = JointPriorFlow.load(out / "joint_prior_flow.pt")
     assert loaded.metadata["build_provenance"]["status"] == "complete"
+    if direct_steps:
+        assert not loaded.metadata["atomic"][loaded.lookup[(False, True, False)]]
+        assert np.isfinite(loaded.log_prob(rows[-2:])).all()
     if colocated:
         assert (source / "joint_prior_flow.pt").read_bytes() == (
             out / "joint_prior_flow.pt"
@@ -109,6 +119,7 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
         "training_gaussianized_triangle.png",
         "lsst_colors.png",
         "validation/gaussianization.json",
+        "validation/nf_training.png",
     ]:
         assert (out / name).stat().st_size > 0
     with np.load(out / "lsst_photometry_samples.npz") as photometry:

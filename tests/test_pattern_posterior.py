@@ -1,21 +1,39 @@
 """Mixed posterior scores, gradients, atoms and independent checkpoint recovery."""
 
 import argparse
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
+import yaml
 from torch import nn
 
 from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow, build_flow
 from bedcosmo.num_visits.empirical.pattern_posterior import PatternPosterior, pattern_prior_spec
 from bedcosmo.num_visits.empirical.sed_prior import (
     EmpiricalSedPrior,
+    resolve_prior_dir,
     resolve_runtime_prior_root,
     snapshot_sed_prior,
 )
 from bedcosmo.util import build_nf_init_config_from_run_args, init_nf, parse_bool_arg
+
+
+@pytest.mark.parametrize("set_scratch", [True, False])
+def test_default_joint_prior_uses_current_scratch(monkeypatch, tmp_path, set_scratch):
+    config_path = Path(__file__).resolve().parents[1] / "experiments/num_visits/prior_args_joint.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    if set_scratch:
+        monkeypatch.setenv("SCRATCH", str(tmp_path))
+        scratch = tmp_path
+    else:
+        monkeypatch.delenv("SCRATCH", raising=False)
+        scratch = Path.home() / "scratch"
+    expected = (scratch / "bedcosmo/num_visits/empirical_prior/desi8").resolve()
+    assert resolve_prior_dir(config) == expected
+    assert resolve_runtime_prior_root(prior_dir=config["prior_dir"]) == expected
 
 
 def test_explicit_false_cli_boolean():

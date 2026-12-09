@@ -1939,6 +1939,8 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
     :func:`parse_prior_cli_overrides` / :func:`parse_design_cli_overrides`.
     """
     run_args = dict(parsed_args)
+    design_input_path_supplied = parsed_args.get("design_input_path") is not None
+    design_args_path_supplied = bool(parsed_args.get("design_args_path"))
 
     for key, default in yaml_config.items():
         cli_value = run_args.get(key)
@@ -1955,6 +1957,8 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
         prior_from_argv, unknown_argv = parse_prior_cli_overrides(unknown_argv)
         prior_overrides.update(prior_from_argv)
         extra = parse_extra_args(unknown_argv)
+        design_input_path_supplied |= "design_input_path" in extra
+        design_args_path_supplied |= bool(extra.get("design_args_path"))
         if "central_params" in extra:
             base = _central_params_as_dict(run_args.get("central_params"))
             base.update(_central_params_as_dict(extra.pop("central_params")))
@@ -1964,6 +1968,9 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
         for key, value in extra.items():
             if value is not None:
                 run_args[key] = value
+
+    if design_args_path_supplied and not design_input_path_supplied:
+        run_args.pop("design_input_path", None)
 
     # Also catch --prior-* that argparse accepted as known extras somehow, or
     # flat prior_* keys left in run_args from YAML mistakes.

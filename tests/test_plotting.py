@@ -2827,8 +2827,8 @@ class TestPlotDesigns:
     def test_plot_designs_spatial_1d(self, mock_scratch_env, tmp_path):
         """Test plot_designs in spatial mode for 1D designs."""
         designs = np.array([[1.0], [2.0], [3.0]])
-        designs_file = tmp_path / "designs_1d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_1d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2845,10 +2845,10 @@ class TestPlotDesigns:
             plt.close(fig)
 
     def test_plot_designs_spatial_2d(self, mock_scratch_env, tmp_path):
-        """Test plot_designs in spatial mode for 2D designs."""
+        """The archive supplies the axis labels for a 2D pool."""
         designs = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
-        designs_file = tmp_path / "designs.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs.npz"
+        np.savez(designs_file, designs=designs, labels=["r", "g"])
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2859,16 +2859,18 @@ class TestPlotDesigns:
             )
 
             plotter = RunPlotter(run_id='test_run', cosmo_exp='num_tracers')
-            fig = plotter.plot_designs(designs_file=str(designs_file), mode='spatial')
+            fig = plotter.plot_designs(designs_file=str(tmp_path), mode='spatial')
 
             assert fig is not None
+            assert fig.axes[0].get_xlabel() == "r"
+            assert fig.axes[0].get_ylabel() == "g"
             plt.close(fig)
     
     def test_plot_designs_spatial_3d(self, mock_scratch_env, tmp_path):
         """Test plot_designs in spatial mode for 3D designs."""
         designs = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
-        designs_file = tmp_path / "designs_3d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_3d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2887,8 +2889,8 @@ class TestPlotDesigns:
     def test_plot_designs_spatial_4d(self, mock_scratch_env, tmp_path):
         """Test plot_designs in spatial mode for 4D designs."""
         designs = np.random.randn(10, 4)
-        designs_file = tmp_path / "designs_4d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_4d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2908,8 +2910,8 @@ class TestPlotDesigns:
         """Test plot_designs in parallel mode."""
         # Create a designs file with >4 dimensions to test parallel mode
         designs = np.random.randn(10, 5)  # 5D design
-        designs_file = tmp_path / "designs_5d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_5d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2928,8 +2930,8 @@ class TestPlotDesigns:
     def test_plot_designs_auto_mode_high_dim(self, mock_scratch_env, tmp_path):
         """Test plot_designs auto-selects parallel mode for >4D designs."""
         designs = np.random.randn(10, 6)  # 6D design
-        designs_file = tmp_path / "designs_6d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_6d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2949,8 +2951,8 @@ class TestPlotDesigns:
     def test_plot_designs_auto_mode_low_dim(self, mock_scratch_env, tmp_path):
         """Test plot_designs auto-selects spatial mode for <=4D designs."""
         designs = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])  # 2D design
-        designs_file = tmp_path / "designs_2d.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs_2d.npz"
+        np.savez(designs_file, designs=designs)
 
         with patch('bedcosmo.plotting.RunPlotter.get_runs_data') as mock_get_runs, \
              patch.object(BasePlotter, 'save_figure'):
@@ -2971,8 +2973,8 @@ class TestPlotDesigns:
         """Test plot_designs with design_args."""
         # Create a designs file
         designs = np.array([[1.0, 2.0], [3.0, 4.0]])
-        designs_file = tmp_path / "designs.npy"
-        np.save(designs_file, designs)
+        designs_file = tmp_path / "designs.npz"
+        np.savez(designs_file, designs=designs)
 
         design_args = {
             'input_path': str(designs_file),

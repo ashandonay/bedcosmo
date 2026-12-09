@@ -29,7 +29,7 @@ DESIGN_PLOT_FILENAME = "designs.png"
 DESIGN_PROVENANCE_FILENAME = "provenance.json"
 # Name of the provenance copy frozen into a run's artifacts beside designs.npz.
 DESIGN_PROVENANCE_ARTIFACT = "design_provenance.json"
-# YAML keys that mean "build a grid", so we must not apply design_input_path.
+# YAML keys that distinguish a grid from an implicit sibling pool.
 _DESIGN_GRID_KEYS = ("step", "lower", "upper", "sum_lower", "sum_upper")
 
 
@@ -48,6 +48,13 @@ def _git_state() -> dict:
     }
 
 
+def _design_archive_path(path: str | Path) -> Path:
+    path = Path(path)
+    if path.suffix != ".npz":
+        raise ValueError(f"Design pool must be a .npz archive, got {path}")
+    return path
+
+
 def write_designs_archive(
     path: str | Path,
     designs: np.ndarray,
@@ -55,7 +62,7 @@ def write_designs_archive(
     **arrays: Any,
 ) -> Path:
     """Write ``designs.npz`` with the design pool and optional column labels."""
-    path = Path(path)
+    path = _design_archive_path(path)
     payload = {"designs": np.asarray(designs)}
     if labels is not None:
         payload["labels"] = np.asarray(list(labels), dtype=str)
@@ -68,22 +75,17 @@ def write_designs_archive(
 
 
 def load_designs_array(path: str | Path) -> np.ndarray:
-    """Load the design pool array from a ``.npz`` archive or a bare ``.npy``."""
-    path = Path(path)
-    if path.suffix == ".npz":
-        with np.load(path, allow_pickle=False) as data:
-            if "designs" not in data.files:
-                raise ValueError(f"{path} is not a designs archive (missing 'designs' array)")
-            return np.asarray(data["designs"])
-    if path.suffix == ".npy":
-        return np.load(path)
-    raise ValueError(f"design input_path must be .npz or .npy, got {path}")
+    """Load the named ``designs`` array from a design pool archive."""
+    with np.load(_design_archive_path(path), allow_pickle=False) as data:
+        if "designs" not in data.files:
+            raise ValueError(f"{path} is not a designs archive (missing 'designs' array)")
+        return data["designs"]
 
 
 def read_design_pool_labels(path: str | Path) -> list[str] | None:
-    """Return column labels embedded in a ``designs.npz``, or None for bare arrays."""
-    path = Path(path)
-    if path.suffix != ".npz" or not path.is_file():
+    """Return column labels embedded in a design archive, if present."""
+    path = _design_archive_path(path)
+    if not path.is_file():
         return None
     with np.load(path, allow_pickle=False) as data:
         if "labels" not in data.files:
@@ -124,7 +126,7 @@ def write_design_dir(
 
 
 def resolve_design_input_path(raw, config_path: str | Path | None = None) -> str | None:
-    """Resolve a design ``input_path`` to an absolute ``.npz`` or ``.npy`` path.
+    """Resolve a design ``input_path`` to an absolute ``.npz`` path.
 
     Environment variables and ``~`` are expanded. Relative paths are anchored to
     the directory containing ``config_path`` (the YAML), or to the current
@@ -140,16 +142,8 @@ def resolve_design_input_path(raw, config_path: str | Path | None = None) -> str
         base = Path(config_path).expanduser().resolve().parent if config_path else Path.cwd()
         path = base / path
     if path.is_dir():
-        npz_path = path / DESIGNS_FILENAME
-        legacy_npy = path / "designs.npy"
-        if not npz_path.is_file() and legacy_npy.is_file():
-            raise ValueError(
-                f"design directory {path} has designs.npy but no {DESIGNS_FILENAME}; "
-                "regenerate the pool with the current bedcosmo.num_visits.design / "
-                "bedcosmo.num_tracers.design so labels are embedded in the archive"
-            )
-        path = npz_path
-    return str(path.resolve())
+        path /= DESIGNS_FILENAME
+    return str(_design_archive_path(path).resolve())
 
 
 def _apply_design_pool_labels(resolved: dict) -> None:
@@ -170,20 +164,17 @@ def merge_design_overrides(
 ) -> dict:
     """Combine ``--design-<field>`` overrides with top-level ``design_input_path``.
 
-    ``design_input_path`` (from train_args / ``--design-input-path``) becomes
-    ``input_path`` when the design YAML is not a grid or nominal config and the
-    CLI overrides did not already set ``input_path``. Pass an absolute path (or
-    one already resolved against the experiment config dir).
+    The selected ``design_input_path`` overrides the pool in the design YAML.
+    An ``input_path`` in the field overrides takes precedence. A nominal-only
+    design cannot be combined with a pool.
     """
     overrides = dict(design_cli_overrides or {})
     if "input_path" in overrides:
         return overrides
     if design_input_path in (None, ""):
         return overrides
-    if design_args.get("input_type") == "nominal":
-        return overrides
-    if any(key in design_args for key in _DESIGN_GRID_KEYS):
-        return overrides
+    if overrides.get("input_type", design_args.get("input_type")) == "nominal":
+        raise ValueError("--design-input-path cannot be used with a nominal-only design")
     overrides["input_path"] = os.fspath(design_input_path)
     return overrides
 
@@ -250,7 +241,7 @@ def snapshot_design_args(
             raise ValueError("design_args sets both input_path and its old name input_designs_path")
         design_args["input_path"] = design_args.pop("input_designs_path")
     if overrides:
-        unknown = sorted(set(overrides) - set(design_args))
+        unknown = sorted(set(overrides) - set(design_args) - {"input_path"})
         if unknown:
             raise ValueError(
                 f"--design-* overrides {unknown} are not fields of {source_name} "
@@ -281,16 +272,11 @@ def snapshot_design_args(
     input_path = design_args.get("input_path")
     if input_path is not None:
         input_path = Path(input_path)
-        if not input_path.is_file():
-            raise FileNotFoundError(f"input_path not found: {input_path}")
+        load_designs_array(input_path)
         destination_path.parent.mkdir(parents=True, exist_ok=True)
         frozen_path = destination_path.parent / DESIGNS_FILENAME
-        designs = load_designs_array(input_path)
-        labels = read_design_pool_labels(input_path) or design_args.get("labels")
-        if labels is not None:
-            design_args["labels"] = list(labels)
         if input_path.resolve() != frozen_path.resolve():
-            write_designs_archive(frozen_path, designs, labels=design_args.get("labels"))
+            shutil.copy2(input_path, frozen_path)
             provenance = input_path.parent / DESIGN_PROVENANCE_FILENAME
             if provenance.is_file():
                 shutil.copy2(provenance, destination_path.parent / DESIGN_PROVENANCE_ARTIFACT)
@@ -332,16 +318,21 @@ def save_design_array(artifacts_dir: str | Path, designs, design_args: dict | No
     YAML says later. ``designs`` is a (n_designs, n_dims) tensor; returns the array's path.
     """
     design_args = dict(design_args or {})
-    designs_path = f"{artifacts_dir}/{DESIGNS_FILENAME}"
-    write_designs_archive(
-        designs_path,
-        designs.cpu().detach().numpy(),
-        labels=design_args.get("labels"),
-    )
-    design_args["input_path"] = designs_path
+    designs_path = Path(artifacts_dir) / DESIGNS_FILENAME
+    values = designs.cpu().detach().numpy()
+    source_path = design_args.get("input_path")
+    # Submission may already have frozen the exact pool, including its metadata.
+    if not (
+        source_path
+        and Path(source_path).resolve() == designs_path.resolve()
+        and designs_path.is_file()
+        and np.array_equal(np.atleast_2d(load_designs_array(designs_path)), values)
+    ):
+        write_designs_archive(designs_path, values, labels=design_args.get("labels"))
+    design_args["input_path"] = str(designs_path)
     with open(f"{artifacts_dir}/design_args.yaml", "w") as f:
         yaml.dump(design_args, f, default_flow_style=False, sort_keys=False)
-    return designs_path
+    return str(designs_path)
 
 
 # ---------------------------------------------------------------------------

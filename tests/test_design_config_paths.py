@@ -41,16 +41,16 @@ def test_resolve_design_input_path_relative_to_yaml(tmp_path):
     config_dir.mkdir()
     arrays = tmp_path / "arrays"
     arrays.mkdir()
-    np.save(arrays / "extreme.npy", np.ones((2, 6)))
+    write_designs_archive(arrays / "extreme.npz", np.ones((2, 6)))
     config_path = config_dir / "design_args.yaml"
 
     resolved = resolve_design_args_input_path(
-        {"input_path": "../arrays/extreme.npy"},
+        {"input_path": "../arrays/extreme.npz"},
         config_path,
     )
 
     assert resolved["input_path"] == str(
-        (tmp_path / "arrays" / "extreme.npy").resolve()
+        (tmp_path / "arrays" / "extreme.npz").resolve()
     )
     assert "labels" not in resolved
 
@@ -59,8 +59,8 @@ def test_snapshot_design_args_freezes_referenced_array(monkeypatch, tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     designs = np.arange(12, dtype=float).reshape(2, 6)
-    np.save(source_dir / "extreme.npy", designs)
-    monkeypatch.setenv("DESIGN_FILE", "extreme.npy")
+    write_designs_archive(source_dir / "extreme.npz", designs, labels=list("ugrizy"))
+    monkeypatch.setenv("DESIGN_FILE", "extreme.npz")
     source_yaml = source_dir / "design_args.yaml"
     source_yaml.write_text(
         "input_type: variable\ninput_path: $DESIGN_FILE\nlabels: [u, g, r, i, z, y]\n"
@@ -108,12 +108,39 @@ def test_merge_design_overrides_uses_design_input_path(tmp_path):
     assert overrides == {"input_path": str(pool)}
 
 
-def test_merge_design_overrides_skips_grid_yaml():
+def test_merge_design_overrides_selects_explicit_pool_over_grid():
     overrides = merge_design_overrides(
         {"input_type": "variable", "input_path": None, "step": [5.0, 5.0]},
         design_input_path="/some/design",
     )
-    assert overrides == {}
+    assert overrides == {"input_path": "/some/design"}
+
+
+def test_create_run_freezes_explicit_pool_with_num_tracers_yaml(tmp_path, monkeypatch):
+    import sys
+
+    from scripts.create_run import _parse_args, _snapshot_design_args
+
+    pool = tmp_path / "chosen.npz"
+    designs = np.array([[0.1, 0.2, 0.3, 0.4]])
+    write_designs_archive(pool, designs, labels=["BGS", "LRG", "ELG", "QSO"])
+    monkeypatch.setattr(sys, "argv", [
+        "create_run", "--cosmo-exp", "num_tracers", "--design-args-path",
+        "design_args_dr1.yaml", "--design-input-path", str(pool),
+    ])
+    artifacts = tmp_path / "run"
+    _snapshot_design_args(_parse_args(), artifacts)
+    np.testing.assert_array_equal(load_designs_array(artifacts / "designs.npz"), designs)
+
+
+def test_explicit_design_yaml_suppresses_only_the_default_pool():
+    config = {"design_input_path": "experiments/num_visits/default_design"}
+    grid_args = {"design_args_path": "design_args_2d.yaml"}
+    assert not finalize_train_run_args(grid_args, config).get("design_input_path")
+    via_extra = finalize_train_run_args({}, config, ["--design-args-path", "design_args_2d.yaml"])
+    assert not via_extra.get("design_input_path")
+    explicit = finalize_train_run_args({**grid_args, "design_input_path": "/chosen"}, config)
+    assert explicit["design_input_path"] == "/chosen"
 
 
 def test_resolve_design_input_path_arg_repo_relative():
@@ -150,7 +177,7 @@ def test_snapshot_design_args_applies_overrides(monkeypatch, tmp_path):
         "labels: [u, g]\n"
     )
     designs = np.ones((3, 2))
-    np.save(tmp_path / "cli.npy", designs)
+    write_designs_archive(tmp_path / "cli.npz", designs)
     # A relative override path is anchored to the cwd, not the YAML directory.
     monkeypatch.chdir(tmp_path)
     destination_yaml = tmp_path / "artifacts" / "design_args.yaml"
@@ -158,7 +185,7 @@ def test_snapshot_design_args_applies_overrides(monkeypatch, tmp_path):
     snapshot_design_args_config(
         source_yaml,
         destination_yaml,
-        overrides={"sum_lower": 6, "input_path": "cli.npy"},
+        overrides={"sum_lower": 6, "input_path": "cli.npz"},
     )
 
     frozen = yaml.safe_load(destination_yaml.read_text())
@@ -180,14 +207,14 @@ def test_snapshot_design_args_rejects_unknown_override(tmp_path):
 
 
 def test_resolve_design_input_path_accepts_old_key(tmp_path):
-    np.save(tmp_path / "designs.npy", np.ones((2, 2)))
+    write_designs_archive(tmp_path / "designs.npz", np.ones((2, 2)))
     resolved = resolve_design_args_input_path(
-        {"input_type": "variable", "input_designs_path": "designs.npy"},
+        {"input_type": "variable", "input_designs_path": "designs.npz"},
         tmp_path / "design_args.yaml",
     )
 
     assert "input_designs_path" not in resolved
-    assert resolved["input_path"] == str((tmp_path / "designs.npy").resolve())
+    assert resolved["input_path"] == str((tmp_path / "designs.npz").resolve())
 
 
 def test_resolve_design_input_path_rejects_both_keys():
@@ -200,11 +227,11 @@ def test_snapshot_old_key_yaml_accepts_input_path_override(tmp_path):
     source_yaml = tmp_path / "design_args.yaml"
     source_yaml.write_text("input_type: variable\ninput_designs_path: null\nsum_lower: 10\n")
     designs = np.ones((3, 2))
-    np.save(tmp_path / "cli.npy", designs)
+    write_designs_archive(tmp_path / "cli.npz", designs)
     destination_yaml = tmp_path / "artifacts" / "design_args.yaml"
 
     snapshot_design_args_config(
-        source_yaml, destination_yaml, overrides={"input_path": str(tmp_path / "cli.npy")}
+        source_yaml, destination_yaml, overrides={"input_path": str(tmp_path / "cli.npz")}
     )
 
     frozen = yaml.safe_load(destination_yaml.read_text())
@@ -212,12 +239,25 @@ def test_snapshot_old_key_yaml_accepts_input_path_override(tmp_path):
     np.testing.assert_array_equal(load_designs_array(frozen["input_path"]), designs)
 
 
-def test_snapshot_design_dir_freezes_array_and_provenance(tmp_path):
+@pytest.mark.parametrize("single_design", [False, True])
+def test_snapshot_design_dir_freezes_array_and_provenance(tmp_path, single_design):
+    import hashlib
+    import json
+
+    import torch
+
+    from bedcosmo.artifacts import save_design_array
+
     design_dir = tmp_path / "designs" / "pool"
     design_dir.mkdir(parents=True)
     designs = np.arange(6, dtype=float).reshape(3, 2)
-    write_designs_archive(design_dir / "designs.npz", designs, labels=["r", "i"])
-    (design_dir / "provenance.json").write_text('{"command": "python -m gen"}\n')
+    if single_design:
+        designs = designs[0]
+    source_archive = write_designs_archive(
+        design_dir / "designs.npz", designs, labels=["r", "i"], nominal=[230, 230]
+    )
+    provenance = {"sha256": hashlib.sha256(source_archive.read_bytes()).hexdigest()}
+    (design_dir / "provenance.json").write_text(json.dumps(provenance))
     source_yaml = tmp_path / "design_args.yaml"
     source_yaml.write_text(
         f"input_type: variable\ninput_path: {design_dir}\nlabels: [u, g, r, i, z, y]\n"
@@ -230,7 +270,11 @@ def test_snapshot_design_dir_freezes_array_and_provenance(tmp_path):
     assert frozen["input_path"] == str((tmp_path / "artifacts" / "designs.npz").resolve())
     np.testing.assert_array_equal(load_designs_array(frozen["input_path"]), designs)
     assert frozen["labels"] == ["r", "i"]
-    assert (tmp_path / "artifacts" / "design_provenance.json").read_text() == '{"command": "python -m gen"}\n'
+    assert json.loads((destination_yaml.parent / "design_provenance.json").read_text()) == provenance
+    save_design_array(destination_yaml.parent, torch.from_numpy(np.atleast_2d(designs)), frozen)
+    assert hashlib.sha256(Path(frozen["input_path"]).read_bytes()).hexdigest() == provenance["sha256"]
+    with np.load(frozen["input_path"]) as archive:
+        np.testing.assert_array_equal(archive["nominal"], [230, 230])
 
 
 def test_snapshot_input_path_override_skips_legacy_yaml_pool(tmp_path):
@@ -243,7 +287,7 @@ def test_snapshot_input_path_override_skips_legacy_yaml_pool(tmp_path):
     designs = np.arange(8, dtype=float).reshape(2, 4)
     write_designs_archive(modern / "designs.npz", designs, labels=list("ugri"))
     source_yaml = tmp_path / "design_args.yaml"
-    source_yaml.write_text(f"input_type: variable\ninput_path: {legacy}\n")
+    source_yaml.write_text(f"input_type: variable\ninput_path: {legacy / 'designs.npy'}\n")
     destination_yaml = tmp_path / "artifacts" / "design_args.yaml"
 
     frozen = snapshot_design_args_config(
@@ -284,13 +328,26 @@ def test_resolve_design_input_path_expands_dir_with_env_var(monkeypatch, tmp_pat
     assert resolve_design_input_path(None) is None
 
 
-def test_resolve_design_dir_rejects_legacy_npy_only_pool(tmp_path):
+def test_snapshot_requires_design_archive_in_pool_directory(tmp_path):
     pool = tmp_path / "pool"
     pool.mkdir()
     np.save(pool / "designs.npy", np.ones((2, 4)))
 
-    with pytest.raises(ValueError, match="designs.npy but no designs.npz"):
-        resolve_design_input_path(pool)
+    with pytest.raises(FileNotFoundError, match=r"designs\.npz"):
+        snapshot_design_args(tmp_path / "run/design_args.yaml", {"input_path": pool})
+
+
+def test_design_pool_requires_npz_with_named_designs(tmp_path):
+    bare = tmp_path / "bare.npy"
+    np.save(bare, np.ones((2, 4)))
+    for load in (resolve_design_input_path, load_designs_array):
+        with pytest.raises(ValueError, match=r"Design pool must be a \.npz archive"):
+            load(bare)
+
+    unnamed = tmp_path / "unnamed.npz"
+    np.savez(unnamed, np.ones((2, 4)))
+    with pytest.raises(ValueError, match="missing 'designs' array"):
+        load_designs_array(unnamed)
 
 
 def test_npz_labels_replace_yaml_labels(tmp_path):

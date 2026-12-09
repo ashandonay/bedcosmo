@@ -425,17 +425,21 @@ def train(
     for m in np.unique(target.patterns[~atomic].sum(axis=1)):
         tr_idx = (~atomic[train_ids]) & ((training[:, :-2] > 0).sum(axis=1) == m)
         ev_idx = eligible_val & ((validation[:, :-2] > 0).sum(axis=1) == m)
-        if tr_idx.sum() < 2 or not ev_idx.any():
-            raise ValueError(f"Insufficient training or validation rows for {m}-active group")
+        if tr_idx.sum() < 2:
+            raise ValueError(f"Insufficient training rows for {m}-active group")
+        if not direct and not ev_idx.any():
+            raise ValueError(f"Insufficient validation rows for {m}-active group")
         tr, _ = encode_rows(training[tr_idx], metadata["lower"], metadata["upper"])
-        ev, _ = encode_rows(validation[ev_idx], metadata["lower"], metadata["upper"])
         mu, std = tr.mean(axis=0), tr.std(axis=0)
         if np.any(std <= 0):
             raise ValueError("Continuous flow coordinate has zero training variance")
         x = torch.as_tensor((tr - mu) / std, dtype=torch.float32)
-        v = torch.as_tensor((ev - mu) / std, dtype=torch.float32)
         ctx = torch.as_tensor(training[tr_idx, :-2] > 0, dtype=torch.float32)
-        vctx = torch.as_tensor(validation[ev_idx, :-2] > 0, dtype=torch.float32)
+        v = None
+        if ev_idx.any():
+            ev, _ = encode_rows(validation[ev_idx], lower, upper)
+            v = torch.as_tensor((ev - mu) / std, dtype=torch.float32)
+            vctx = torch.as_tensor(validation[ev_idx, :-2] > 0, dtype=torch.float32)
         torch.manual_seed(seed + int(m))
         flow = build_flow(int(m) + 1, target.patterns.shape[1], config)
         opt = torch.optim.Adam(flow.parameters(), lr=1e-3)
@@ -445,7 +449,7 @@ def train(
         sample_history = []
         best_sample_score, best_sample_state, best_sample_epoch = np.inf, None, None
         # A handful of validation rows cannot support a distributional score.
-        if select_by_samples and len(ev) >= 30:
+        if select_by_samples and ev_idx.sum() >= 30:
             sample_score = _sample_validation_score(
                 training[tr_idx], validation[ev_idx], mu, std, lower, upper, seed + 1000 + int(m)
             )
@@ -462,6 +466,10 @@ def train(
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(flow.parameters(), 10)
                 opt.step()
+            # Splitting a two-row mask would change it into a singleton atom.
+            # Keep both fit rows and use the fixed epoch budget for this group.
+            if v is None:
+                continue
             flow.eval()
             with torch.no_grad():
                 nll = float(-flow(vctx).log_prob(v).mean())
@@ -487,22 +495,28 @@ def train(
                 )
             if stale >= patience:
                 break
-        flow.load_state_dict(best_sample_state if sample_score is not None else best_state)
+        if v is not None:
+            flow.load_state_dict(best_sample_state if sample_score is not None else best_state)
         flow.eval()
         model.groups[int(m)] = {"flow": flow, "mu": mu, "std": std, "history": history}
         metadata.setdefault("training_groups", {})[int(m)] = {
             "n_train": len(tr),
-            "n_validation": len(ev),
-            "best_nll": best,
+            "n_validation": int(ev_idx.sum()),
+            "best_nll": best if v is not None else None,
             "best_nll_epoch": best_epoch,
-            "selected_epoch": best_sample_epoch if sample_score is not None else best_epoch,
+            "selected_epoch": (
+                best_sample_epoch if sample_score is not None else best_epoch or epochs
+            ),
             "sample_distance_history": sample_history,
-            "epochs": len(history),
+            "epochs": epoch + 1,
             "seconds": time.perf_counter() - started,
         }
         if output_dir is not None:
             # Partial checkpoint documents which groups are complete. The final
             # artifact is written only after every required group has trained.
             model.save(Path(output_dir) / f"completed_through_active{m}.pt")
-        print(f"completed active={m}, best={best:.4f}, epochs={len(history)}", flush=True)
+        if v is None:
+            print(f"completed active={m}, no validation rows, epochs={epochs}", flush=True)
+        else:
+            print(f"completed active={m}, best={best:.4f}, epochs={len(history)}", flush=True)
     return model
