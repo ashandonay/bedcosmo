@@ -323,8 +323,9 @@ def main():
     parser.add_argument(
         "--optimize",
         action="store_true",
-        help="After scoring the pool, climb the PCE bound from its best designs over design_args' "
-        "lower/upper/sum bounds, and score the optimum on fresh draws",
+        help="Screen the pool with --optimize-n-inner inner draws, climb the PCE bound from its "
+        "best designs over design_args' lower/upper/sum bounds, and score the optimum and its "
+        "starts on fresh draws with --n-inner",
     )
     parser.add_argument(
         "--optimize-starts", type=int, default=5, help="Best pool designs to start from"
@@ -333,7 +334,8 @@ def main():
         "--optimize-n-inner",
         type=int,
         default=100_000,
-        help="Inner draws while optimizing (the final scoring uses --n-inner)",
+        help="Inner draws for the pool screen and while optimizing (the final scoring uses "
+        "--n-inner)",
     )
     parser.add_argument(
         "--optimize-steps", type=int, default=100, help="Maximum ascent steps per start"
@@ -366,11 +368,14 @@ def main():
         # Every inner draw must be fresh: the prior-flow cache reshuffles and reuses 1e5 rows.
         experiment.prior_flow_use_cache = False
 
+        # With --optimize the pool only ranks the starts, and the starts are scored again on
+        # fresh draws beside the optimum, so a full-precision pass over the pool is wasted.
+        pool_n_inner = args.optimize_n_inner if args.optimize else args.n_inner
         torch.manual_seed(run_args["pyro_seed"])
         pyro.set_rng_seed(run_args["pyro_seed"])
         print(
             f"NMC EIG: {len(experiment.designs)} designs, n_outer={args.n_outer}, "
-            f"n_inner={args.n_inner}, device={device}",
+            f"n_inner={pool_n_inner}, device={device}",
             flush=True,
         )
         t0 = time.time()
@@ -380,7 +385,7 @@ def main():
                 lambda n: _sample_prior(experiment, n),
                 experiment.designs.to(torch.float64),
                 args.n_outer,
-                args.n_inner,
+                pool_n_inner,
                 args.chunk_size,
             )
         runtime = time.time() - t0
@@ -457,6 +462,7 @@ def main():
                 "sum_lower": region[2],
                 "sum_upper": region[3],
                 "n_inner": args.optimize_n_inner,
+                "score_n_inner": args.n_inner,
                 "runtime_s": opt_runtime,
             }
 
@@ -466,7 +472,7 @@ def main():
             "eig_method": "nmc",
             "seed": run_args["pyro_seed"],
             "n_outer": args.n_outer,
-            "n_inner": args.n_inner,
+            "n_inner": pool_n_inner,
             "runtime_s": runtime,
             "input_designs": designs.tolist(),
             "nominal_index": nominal_index,

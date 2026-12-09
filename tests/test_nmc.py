@@ -9,6 +9,7 @@ sum by water-filling.
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -207,3 +208,74 @@ def test_design_region_rejects_bounds_the_pool_was_not_drawn_from(tmp_path, fiel
 def test_design_region_needs_an_upper_bound(tmp_path):
     with pytest.raises(ValueError, match="--optimize needs"):
         design_region({**DESIGN_ARGS, "upper": None}, str(tmp_path / "none"), "cpu")
+
+
+class _AllocationExperiment:
+    """The allocation model over a 4-design pool, standing in for init_experiment's experiment."""
+
+    def __init__(self):
+        self.designs = torch.tensor(
+            [[0.7, 0.1, 0.1, 0.1], [0.1, 0.7, 0.1, 0.1], [0.25, 0.25, 0.25, 0.25]],
+            dtype=torch.float64,
+        )
+        self.prior_flow_use_cache = True
+
+    def add_nominal_to_designs(self):
+        nominal = torch.tensor([[0.1, 0.1, 0.1, 0.7]], dtype=torch.float64)
+        self.designs = torch.cat([self.designs, nominal])
+        return len(self.designs) - 1
+
+    def sample_parameters(self, shape):
+        theta = torch.randn(*shape, 4, dtype=torch.float64) * torch.tensor([1.0, 2.0, 4.0, 8.0])
+        return {f"t{i}": theta[..., i : i + 1] for i in range(4)}
+
+    def likelihood(self, parameters, allocation):
+        mean = torch.cat([parameters[f"t{i}"] for i in range(4)], dim=-1)
+        return mean, torch.diag_embed(1.0 / allocation)
+
+
+def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
+    """--optimize ranks the pool at --optimize-n-inner and keeps --n-inner for the final scoring."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        # The real one loads the run's design_args snapshot into run_args.
+        run_args["design_args"] = {
+            "labels": ["a", "b", "c", "d"],
+            "lower": 0.05,
+            "upper": 1.0,
+            "sum_lower": 1.0,
+            "sum_upper": 1.0,
+        }
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    n_inner_calls = []
+
+    def spy(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
+        n_inner_calls.append(n_inner)
+        return nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size)
+
+    monkeypatch.setattr(nmc, "nmc_eig", spy)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id]
+    argv += ["--device", "cpu", "--n-outer", "50", "--n-inner", "400", "--chunk-size", "100"]
+    argv += ["--optimize", "--optimize-starts", "2", "--optimize-n-inner", "200"]
+    argv += ["--optimize-steps", "2"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+
+    assert n_inner_calls == [200, 400]
+    artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+    [eig_path] = Path(artifacts).glob("eig_data_*.json")
+    eig_data = json.loads(eig_path.read_text())
+    assert eig_data["n_inner"] == 200
+    assert eig_data["optimized"]["n_inner"] == 200
+    assert eig_data["optimized"]["score_n_inner"] == 400

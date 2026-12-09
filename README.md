@@ -392,14 +392,14 @@ The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`,
 | `--chunk-size` | Inner draws per prior call and likelihood evaluation; divides `--n-inner` | 10000 |
 | `--exclude-nominal` | Leave the nominal design out of the pool, as in eval | off |
 | `--device` | Torch device. With `cuda` the job stops if torch sees no GPU instead of silently running on CPU; pass `cpu` to run there | `cuda` |
-| `--optimize` | After scoring the pool, optimize the design continuously (below) | off |
+| `--optimize` | Screen the pool at `--optimize-n-inner`, then optimize the design continuously (below) | off |
 | `--optimize-starts` | Best pool designs to start from | 5 |
-| `--optimize-n-inner` | Inner draws while optimizing | 100000 |
+| `--optimize-n-inner` | Inner draws for the pool screen and while optimizing | 100000 |
 | `--optimize-steps` | Maximum ascent steps per start | 100 |
 
 ### Optimizing the design
 
-With `--optimize` the pool is a set of starting points, not the answer. The job draws theta and the noise once, which makes the PCE bound a smooth, deterministic function of the design that autograd can differentiate. It then runs projected gradient ascent from the `--optimize-starts` best pool designs over the region design_args defines: per-dimension `lower`/`upper`, with the coordinate sum inside `[sum_lower, sum_upper]` (a null sum bound is open). The starts climb independently, each with its own step size. The optimization's own draws flatter the result, so the job then scores the optimized designs and their starts on fresh draws with `--n-inner` inner draws. `eig_data`'s `optimized` block holds the designs, their fresh-draw EIGs (bits; designs then starts), the `optimal_design`, and `gain_over_pool`: the paired difference to the best start, with its standard error. The per-sample terms are `optimized_lower`/`optimized_upper` in `nmc_samples_*.npz`.
+With `--optimize` the pool is a set of starting points, not the answer. The job scores it with `--optimize-n-inner` inner draws instead of `--n-inner`, enough to rank the starts, and `eig_data`'s pool EIGs and `n_inner` are that screen's. For the climb it draws theta and the noise once, which makes the PCE bound a smooth, deterministic function of the design that autograd can differentiate. It then runs projected gradient ascent from the `--optimize-starts` best pool designs over the region design_args defines: per-dimension `lower`/`upper`, with the coordinate sum inside `[sum_lower, sum_upper]` (a null sum bound is open). The starts climb independently, each with its own step size. The optimization's own draws flatter the result, so the job then scores the optimized designs and their starts on fresh draws with `--n-inner` inner draws (`score_n_inner`). `eig_data`'s `optimized` block holds the designs, their fresh-draw EIGs (bits; designs then starts), the `optimal_design`, and `gain_over_pool`: the paired difference to the best start, with its standard error. The per-sample terms are `optimized_lower`/`optimized_upper` in `nmc_samples_*.npz`.
 
 ```bash
 ./submit.sh nmc num_tracers base_omegak_w_wa --optimize \
