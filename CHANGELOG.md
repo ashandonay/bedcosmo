@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.4.0] - 2026-12-09
+
+### Changed
+
+- **ShapeFit `base_w_wa` mean emulators: v1 → v3.** v3 is trained on v1's data (16,000 rows per tracer uniform over
+  the prior box) together with v2's (drawn 80% from the tempered DR1 ShapeFit chain behind
+  `prior_args_dr1_tempered_shapefit_base_w_wa.yaml`, T = 2), same architecture and epochs. On held-out rows inside
+  that prior's 68% highest-density region, its median error is about 4× below v1's (worst |error| over qiso, qap,
+  f_sigmar and m: 3.4e-5 against 1.35e-4); over the uniform box it matches v1.
+- **ShapeFit `base_w_wa` covar emulators: v1 → v3**, trained the same way (v1's uniform-box data with v2's tempered
+  data, same architecture, epochs and log-N input). Inside the T = 2 prior's 68% region the median worst σ error
+  falls from 0.27% to 0.063% and the median worst |ρ error| from 2.0e-3 to 6.5e-4; over v1's uniform-box test split
+  both match or beat v1.
+- **ShapeFit `base` mean emulators: v5 → v7**, trained on v5's uniform-box data together with v6's (drawn 80% from
+  the tempered chain behind `prior_args_dr1_tempered_shapefit_base.yaml`, T = 16), same architecture and epochs.
+  Inside that prior's 68% region the median worst error falls from 2.8e-5 to 7.7e-6; over v5's uniform-box test
+  split it falls from 4.5e-5 to 3.5e-5.
+- Runs that load `base_w_wa` now compute slightly different likelihood means and covariances, and runs that load
+  `base` slightly different likelihood means; nothing else changes. The `base` covar emulators stay at v5.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added
