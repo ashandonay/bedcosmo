@@ -777,6 +777,7 @@ def init_experiment(
     artifacts_dir = None
     design_config_path = None
     ref_cov_artifact_path = None
+    design_args_from_artifacts = False
     if run_obj is not None and run_args is not None:
 
         cosmo_exp = run_args.get("cosmo_exp")
@@ -814,6 +815,7 @@ def init_experiment(
                 design_config_path = design_args_artifact_path
                 with open(design_args_artifact_path, 'r') as f:
                     design_args = yaml.safe_load(f)
+                design_args_from_artifacts = True
             else:
                 # Fall back to loading from file if design_args_path is specified
                 design_args_path = run_args.get("design_args_path", None)
@@ -854,7 +856,25 @@ def init_experiment(
                     raise FileNotFoundError(f"Prior args file not found: {resolved_path}")
                 with open(resolved_path, 'r') as f:
                     prior_args = yaml.safe_load(f)
-    
+
+    if not design_args_from_artifacts:
+        from bedcosmo.artifacts import default_pool_design_args, merge_design_overrides
+
+        run_args = run_args or {}
+        design_input_path = resolve_design_input_path_arg(
+            cosmo_exp, run_args.get("design_input_path")
+        )
+        if design_args is None and design_input_path is not None:
+            design_args = default_pool_design_args()
+        if design_args is not None:
+            design_overrides = merge_design_overrides(
+                design_args,
+                run_args.get("design_cli_overrides"),
+                design_input_path=design_input_path,
+            )
+            if design_overrides:
+                design_args = {**design_args, **design_overrides}
+
     design_args = resolve_design_args_input_path(design_args, design_config_path)
 
     # Initialize run_args if None
@@ -969,7 +989,7 @@ def load_experiment(run_id, cosmo_exp='num_tracers', device=None, checkpoint=Non
 
     ``design_args`` defaults to None so ``init_experiment`` resolves it from the
     run's own ``artifacts/design_args.yaml``, which pins ``input_path``
-    to the frozen ``artifacts/designs.npy``. A run's designs must always come
+    to the frozen ``artifacts/designs.npz``. A run's designs must always come
     from its artifacts -- passing a repo YAML rebuilds the design grid from
     whatever that file says *now*, silently evaluating a different design set
     than the run used. Only pass ``design_args`` when you deliberately want a
@@ -1762,7 +1782,25 @@ def apply_prior_cli_overrides(prior_args: dict | None, overrides: dict | None) -
 
 
 # Top-level flags that start with design_ but are NOT design_args.yaml fields.
-_DESIGN_CLI_RESERVED = frozenset({"design_args_path", "design_chunk_size"})
+_DESIGN_CLI_RESERVED = frozenset({"design_args_path", "design_chunk_size", "design_input_path"})
+
+
+def resolve_design_input_path_arg(cosmo_exp: str, design_input_path) -> str | None:
+    """Resolve train_args / CLI ``design_input_path`` to an absolute path.
+
+    Absolute paths are unchanged. Paths under ``experiments/`` are anchored to the
+    repo root (parent of the experiments directory). Other relative paths are
+    cwd-anchored (typical CLI overrides).
+    """
+    if design_input_path in (None, "", "null", "None"):
+        return None
+    path = os.fspath(design_input_path)
+    if os.path.isabs(path):
+        return path
+    experiments_prefix = f"experiments{os.sep}"
+    if path == "experiments" or path.startswith(experiments_prefix) or path.startswith("experiments/"):
+        return str((get_experiments_dir().parent / path).resolve())
+    return str(Path(path).expanduser().resolve())
 
 
 def parse_design_cli_overrides(argv) -> tuple[dict, list]:
@@ -1770,7 +1808,8 @@ def parse_design_cli_overrides(argv) -> tuple[dict, list]:
 
     ``--design-sum-lower 1030`` → ``{"sum_lower": 1030}``. Values are parsed as
     YAML so lists work (``--design-lower "[50, 80]"``). Reserved top-level flags
-    (``--design-args-path``, ``--design-chunk-size``) are left in ``remaining``.
+    (``--design-args-path``, ``--design-input-path``, ``--design-chunk-size``) are
+    left in ``remaining``.
 
     Returns:
         ``(overrides, remaining_argv)``

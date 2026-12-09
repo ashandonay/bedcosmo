@@ -25,13 +25,13 @@ The Bayesian experimental design problem has three components:
 
 ## Design Space (`design_args.yaml`)
 
-The design configuration controls which filters are varied and how the grid of candidate designs is built. The default `design_args.yaml` sets no grid: its `input_path` is the `ugrizy_100` design directory (100 designs summing to 1030 visits, each band within 0.75–1.25x nominal; see [Generating explicit design pools](#generating-explicit-design-pools-bedcosmonum_visitsdesign)). The grid fields below are used by the variant files.
+The design configuration controls which filters are varied and how the grid of candidate designs is built. Training defaults include `design_input_path: experiments/num_visits/default_design` in `train_args.yaml` (100 ugrizy designs summing to 1030 visits, each band within 0.75–1.25x nominal). Override with `--design-input-path`. Grid / nominal runs pass `--design-args-path` to a variant YAML below (no default `design_args_path`).
 
 | Field                | Type              | Description |
 |----------------------|-------------------|-------------|
-| `labels`             | list of strings   | Filter bands in the experiment (e.g. `["u","g","r","i","z","y"]`), in design-column order. Filters not listed are not observed at all: the forward model, nominal design and flow context only cover the listed bands. |
+| `labels`             | list of strings   | Filter bands in the experiment (e.g. `["u","g","r","i","z","y"]`), in design-column order. Required for grid / bare-`.npy` pools. When `input_path` points at a `designs.npz` (or a design directory), embedded archive labels replace this field so the pool and band list stay paired. Filters not listed are not observed at all: the forward model, nominal design and flow context only cover the listed bands. |
 | `input_type`         | string            | `"variable"` builds a grid over the bands; `"nominal"` uses a single fixed design equal to the fiducial visit counts. |
-| `input_path` | string or null    | Absolute path to a design directory (holding `designs.npy`, as written by the generator below) or to a `.npy` file of explicit design points (shape `(n_designs, n_filters)`). When set, the grid parameters below are ignored. The old name `input_designs_path` is still accepted. |
+| `input_path` | string or null    | Path to a design directory (holding `designs.npz`) or to a `.npz` / `.npy` of explicit points. Default training sets this via `design_input_path` rather than a design_args YAML. When set, the grid parameters below are ignored. The old name `input_designs_path` is still accepted. |
 | `step`               | float or list     | Grid spacing for each filter. A scalar applies to all filters; a list sets per-filter spacing. |
 | `lower`              | float or list     | Lower bound on visits for each filter (scalar or per-filter list). |
 | `upper`              | float or list     | Upper bound on visits for each filter (scalar or per-filter list). |
@@ -51,15 +51,24 @@ These are useful for low-dimensional visualization or faster exploratory runs.
 
 For a fixed-budget pool too sparse or too large for a Cartesian grid, generate explicit designs. The generator writes a design directory `$SCRATCH/bedcosmo/num_visits/designs/<name>/` holding:
 
-- `designs.npy`: the design array
+- `designs.npz`: the design array plus embedded band `labels` (and `nominal` visits)
 - `designs.png`: a parallel-coordinates plot
-- `provenance.json`: the command and parsed args, git commit and dirty flag, creation time, bands, nominal, budget, per-band bounds, array shape and sha256
+- `provenance.json`: generation audit — command and parsed args, git commit and dirty flag, creation time, bands, nominal, budget, per-band bounds, array shape and sha256
 
-To use it, point a design_args YAML's `input_path` at the directory (as `design_args.yaml` does for `ugrizy_100`), or pass it at submission. For a band subset, also pass `--design-labels` in the array's column order; the generator prints the exact flags. A training run copies `provenance.json` into its artifacts as `design_provenance.json`, beside the frozen `designs.npy`.
+Pass a generated pool with `--design-input-path` (or set `design_input_path` in train_args). Embedded labels set the experiment bands. A training run freezes the archive as `designs.npz` and copies `provenance.json` to `design_provenance.json`.
+
+The stock default is `design_input_path: experiments/num_visits/default_design`. Rebuild it in place with:
+
+```bash
+rm -rf experiments/num_visits/default_design
+python -m bedcosmo.num_visits.design --name default_design --designs-dir experiments/num_visits
+```
+
+Custom pools still go under scratch (or any other directory):
 
 ```bash
 python -m bedcosmo.num_visits.design --bands gri --n-target 100 --ratio-min 0.7 --ratio-max 1.3 --name gri_100
-./submit.sh train num_visits empirical --design-input-path $SCRATCH/bedcosmo/num_visits/designs/gri_100 --design-labels [g,r,i]
+./submit.sh train num_visits empirical --design-input-path $SCRATCH/bedcosmo/num_visits/designs/gri_100
 ```
 
 Every design sums to exactly the nominal total of the chosen bands, uses multiples of 10 visits, keeps each band within `[ratio_min, ratio_max] x nominal`, and includes the nominal design.

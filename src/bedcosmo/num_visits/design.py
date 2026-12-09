@@ -18,10 +18,11 @@ Example::
     python -m bedcosmo.num_visits.design --bands gri --n-target 100
 
 Output is a design directory ``$SCRATCH/bedcosmo/num_visits/designs/<name>/``
-(``--designs-dir``) holding ``designs.npy``, its plot ``designs.png`` and
-``provenance.json`` (command, args, git commit, bounds, checksum). Point a design_args
-YAML's ``input_path`` at the directory, or pass ``--design-input-path <dir>`` (plus
-``--design-labels`` for a band subset, in the array's column order) at submission.
+(``--designs-dir``) holding ``designs.npz`` (visits + band labels), its plot
+``designs.png`` and ``provenance.json`` (command, args, git commit, bounds,
+checksum). Point a design_args YAML's ``input_path`` at the directory, or pass
+``--design-input-path <dir>`` at submission; embedded labels set the experiment
+bands, so a separate ``--design-labels`` is not required.
 """
 from __future__ import annotations
 
@@ -340,7 +341,7 @@ def plot_designs(
 
 
 def _designs_dir() -> str:
-    scratch = os.environ.get("SCRATCH", "/pscratch/sd/a/ashandon")
+    scratch = os.environ.get("SCRATCH", os.path.join(os.path.expanduser("~"), "scratch"))
     return os.path.join(scratch, "bedcosmo", "num_visits", "designs")
 
 
@@ -415,8 +416,7 @@ def main(argv: list[str] | None = None) -> np.ndarray:
     plot_path = os.path.join(design_dir, DESIGN_PLOT_FILENAME)
     plot_designs(visits, bands, plot_path, ratio_min=args.ratio_min, ratio_max=args.ratio_max)
     print(f"wrote design-space plot -> {plot_path}")
-    labels = "" if bands == BANDS else f" --design-labels [{','.join(bands)}]"
-    print(f"\ntrain with: --design-input-path {design_dir}{labels}")
+    print(f"\ntrain with: --design-input-path {design_dir}")
     return visits
 
 

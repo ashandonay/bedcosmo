@@ -13,8 +13,8 @@ the job, which attaches to this run (see bedcosmo.train._init_run) instead of cr
 Snapshotted artifacts:
   - prior_args.yaml   (from --prior-args-path, or from --prior-flow-path's run when set;
                        ``--prior-<field>`` CLI overrides are applied before freeze)
-  - design_args.yaml  (from --design-args-path; ``--design-<field>`` CLI overrides are
-                       applied before freeze)
+  - design_args.yaml  (from --design-args-path and/or --design-input-path;
+                       ``--design-<field>`` CLI overrides are applied before freeze)
   - ref_cov.npy       (scaling mode only; the reference covariance, from --ref-cov or the dataset default)
   - emulators/<tracer_bin>.pt  (bao, when --likelihood-mode == emulator)
   - emulators/{mean,covar}/<tracer_bin>.pt  (shapefit, always emulator mode)
@@ -41,13 +41,19 @@ import mlflow
 import yaml
 from mlflow.tracking import MlflowClient
 
-from bedcosmo.artifacts import snapshot_design_args_config
+from bedcosmo.artifacts import (
+    default_pool_design_args,
+    merge_design_overrides,
+    snapshot_design_args,
+    snapshot_design_args_config,
+)
 from bedcosmo.util import (
     apply_prior_cli_overrides,
     extract_run_info_from_checkpoint_path,
     get_experiment_config_path,
     parse_design_cli_overrides,
     parse_prior_cli_overrides,
+    resolve_design_input_path_arg,
 )
 
 
@@ -65,6 +71,12 @@ def _parse_args():
     parser.add_argument("--emulator-space", type=str, default=None)
     parser.add_argument("--prior-args-path", type=str, default=None)
     parser.add_argument("--design-args-path", type=str, default=None)
+    parser.add_argument(
+        "--design-input-path",
+        type=str,
+        default=None,
+        help="Design pool directory or .npz/.npy (train_args design_input_path)",
+    )
     parser.add_argument("--prior-flow-path", type=str, default=None)
     parser.add_argument("--ref-cov", type=str, default=None)
     parser.add_argument("--restart-id", type=str, default=None)
@@ -111,17 +123,41 @@ def _snapshot_prior_args(args, storage_path, artifacts_dir):
 
 
 def _snapshot_design_args(args, artifacts_dir):
-    if not args.design_args_path:
-        print("Warning: no design_args_path; skipping design_args.yaml snapshot", file=sys.stderr)
-        return
-    src = _resolve_config_path(args.cosmo_exp, args.design_args_path)
-    if not os.path.exists(src):
-        raise FileNotFoundError(f"design_args file not found: {src}")
-    frozen = snapshot_design_args_config(
-        src,
-        os.path.join(artifacts_dir, "design_args.yaml"),
-        overrides=args.design_cli_overrides,
+    dest = os.path.join(artifacts_dir, "design_args.yaml")
+    design_input_path = resolve_design_input_path_arg(
+        args.cosmo_exp, args.design_input_path
     )
+    if args.design_args_path:
+        src = _resolve_config_path(args.cosmo_exp, args.design_args_path)
+        if not os.path.exists(src):
+            raise FileNotFoundError(f"design_args file not found: {src}")
+        with open(src) as stream:
+            design_args = yaml.safe_load(stream) or {}
+        overrides = merge_design_overrides(
+            design_args,
+            args.design_cli_overrides,
+            design_input_path=design_input_path,
+        )
+        frozen = snapshot_design_args_config(src, dest, overrides=overrides)
+    elif design_input_path is not None:
+        design_args = default_pool_design_args()
+        overrides = merge_design_overrides(
+            design_args,
+            args.design_cli_overrides,
+            design_input_path=design_input_path,
+        )
+        frozen = snapshot_design_args(
+            dest,
+            design_args,
+            overrides=overrides,
+            source_name="design_input_path",
+        )
+    else:
+        print(
+            "Warning: no design_args_path/design_input_path; skipping design_args.yaml snapshot",
+            file=sys.stderr,
+        )
+        return
     if frozen.get("input_path") is not None:
         print(
             f"Snapshotted explicit designs -> {frozen['input_path']}",

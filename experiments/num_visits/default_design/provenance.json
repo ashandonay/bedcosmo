@@ -1,0 +1,58 @@
+{
+  "created": "2026-12-09T13:05:33",
+  "git": {
+    "commit": "e3942c9d9dcd451d7ad5e56a1f6b548933e7cf4c",
+    "dirty": true
+  },
+  "shape": [
+    100,
+    6
+  ],
+  "sha256": "dd7ff9ca70e2c10ae9e3a8fd9bfbd216eaa2332db2b8c41b8a50e1cb262e19b7",
+  "generator": "bedcosmo.num_visits.design",
+  "command": "python -m bedcosmo.num_visits.design --bands ugrizy --n-target 100 --name default_design --designs-dir experiments/num_visits",
+  "args": {
+    "bands": "ugrizy",
+    "name": "default_design",
+    "designs_dir": "experiments/num_visits",
+    "n_target": 100,
+    "ratio_min": 0.75,
+    "ratio_max": 1.25,
+    "n_levels": 3,
+    "seed": 0,
+    "no_corners": false
+  },
+  "labels": [
+    "u",
+    "g",
+    "r",
+    "i",
+    "z",
+    "y"
+  ],
+  "nominal": [
+    70,
+    100,
+    230,
+    230,
+    200,
+    200
+  ],
+  "budget": 1030,
+  "lower": [
+    50,
+    80,
+    170,
+    170,
+    150,
+    150
+  ],
+  "upper": [
+    90,
+    120,
+    290,
+    290,
+    250,
+    250
+  ]
+}

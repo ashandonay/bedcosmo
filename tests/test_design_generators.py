@@ -6,7 +6,7 @@ import json
 import numpy as np
 import pytest
 
-from bedcosmo.artifacts import resolve_design_args_input_path
+from bedcosmo.artifacts import load_designs_array, read_design_pool_labels, resolve_design_args_input_path
 from bedcosmo.num_tracers import design as tracers_design
 from bedcosmo.num_visits import design as visits_design
 from bedcosmo.num_visits.experiment import fiducial_nvisits
@@ -36,11 +36,13 @@ def test_num_visits_main_writes_design_dir(tmp_path):
     ])
 
     design_dir = designs_dir / "ri_test"
-    assert sorted(p.name for p in design_dir.iterdir()) == ["designs.npy", "designs.png", "provenance.json"]
-    # The pipeline resolves a design dir passed as input_path to its designs.npy.
+    assert sorted(p.name for p in design_dir.iterdir()) == ["designs.npz", "designs.png", "provenance.json"]
+    # The pipeline resolves a design dir to its designs.npz and inherits labels.
     resolved = resolve_design_args_input_path({"input_path": str(design_dir)})
-    assert resolved["input_path"] == str(design_dir / "designs.npy")
-    np.testing.assert_array_equal(np.load(resolved["input_path"]), visits)
+    assert resolved["input_path"] == str(design_dir / "designs.npz")
+    assert resolved["labels"] == ["r", "i"]
+    np.testing.assert_array_equal(load_designs_array(resolved["input_path"]), visits)
+    assert read_design_pool_labels(resolved["input_path"]) == ["r", "i"]
 
     provenance = json.loads((design_dir / "provenance.json").read_text())
     assert provenance["command"].startswith("python -m bedcosmo.num_visits.design --bands ri")
@@ -48,7 +50,7 @@ def test_num_visits_main_writes_design_dir(tmp_path):
     assert provenance["labels"] == ["r", "i"]
     assert provenance["budget"] == int(sum(fiducial_nvisits[b] for b in "ri"))
     assert provenance["shape"] == [5, 2]
-    assert provenance["sha256"] == hashlib.sha256((design_dir / "designs.npy").read_bytes()).hexdigest()
+    assert provenance["sha256"] == hashlib.sha256((design_dir / "designs.npz").read_bytes()).hexdigest()
     assert len(provenance["git"]["commit"]) == 40
 
 
@@ -62,8 +64,9 @@ def test_num_tracers_pool_writes_design_dir(tmp_path):
     ])
 
     design_dir = designs_dir / "pool_test"
-    assert sorted(p.name for p in design_dir.iterdir()) == ["designs.npy", "provenance.json"]
-    np.testing.assert_array_equal(np.load(design_dir / "designs.npy"), pool)
+    assert sorted(p.name for p in design_dir.iterdir()) == ["designs.npz", "provenance.json"]
+    np.testing.assert_array_equal(load_designs_array(design_dir / "designs.npz"), pool)
+    assert read_design_pool_labels(design_dir / "designs.npz") == tracers_design.LABELS
     provenance = json.loads((design_dir / "provenance.json").read_text())
     assert provenance["command"].startswith("python -m bedcosmo.num_tracers.design --designs-dir")
     assert provenance["args"]["mode"] == "pool"
@@ -107,7 +110,7 @@ def test_num_tracers_scaled_writes_one_design_dir_per_scale(tmp_path):
 
     for tag, scale in (("00", 1.0), ("10", 1.1)):
         design_dir = designs_dir / f"nominal_scaled_p{tag}"
-        assert np.load(design_dir / "designs.npy").sum() == pytest.approx(scale)
+        assert load_designs_array(design_dir / "designs.npz").sum() == pytest.approx(scale)
         assert (design_dir / "designs.png").exists()
         assert json.loads((design_dir / "provenance.json").read_text())["scale"] == scale
 

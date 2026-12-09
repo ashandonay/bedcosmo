@@ -32,7 +32,13 @@ import psutil
 import gc
 from bedcosmo.profiling import get_profile_depth, profile_method
 from bedcosmo.util import *
-from bedcosmo.artifacts import save_design_array
+from bedcosmo.artifacts import (
+    default_pool_design_args,
+    merge_design_overrides,
+    save_design_array,
+    snapshot_design_args,
+    snapshot_design_args_config,
+)
 import json
 import yaml
 import argparse
@@ -1219,16 +1225,42 @@ class Trainer:
                 if self.global_rank == 0:
                     print(f"Warning: prior_args_path not set in run_args, skipping prior_args.yaml save")
             
-            # Save design_args.yaml from file path
-            if hasattr(self, 'design_args_path') and self.design_args_path is not None:
-                if not os.path.exists(self.design_args_path):
-                    raise FileNotFoundError(f"Design args file not found at {self.design_args_path}")
-                
-                design_args_artifact_path = f"{artifacts_dir}/design_args.yaml"
+            # Freeze design_args.yaml from design_args_path and/or design_input_path
+            design_args_artifact_path = f"{artifacts_dir}/design_args.yaml"
+            design_input_path = resolve_design_input_path_arg(
+                self.cosmo_exp, self.run_args.get("design_input_path")
+            )
+            design_args_path = getattr(self, "design_args_path", None)
+            if design_args_path is not None:
+                if not os.path.exists(design_args_path):
+                    raise FileNotFoundError(f"Design args file not found at {design_args_path}")
+                with open(design_args_path) as stream:
+                    design_args_doc = yaml.safe_load(stream) or {}
+                design_overrides = merge_design_overrides(
+                    design_args_doc,
+                    self.run_args.get("design_cli_overrides"),
+                    design_input_path=design_input_path,
+                )
                 snapshot_design_args_config(
-                    self.design_args_path,
+                    design_args_path,
                     design_args_artifact_path,
-                    overrides=self.run_args.get("design_cli_overrides"),
+                    overrides=design_overrides,
+                )
+                mlflow.log_artifact(design_args_artifact_path)
+                if self.verbose:
+                    print(f"Saved design_args.yaml to artifacts: {design_args_artifact_path}")
+            elif design_input_path is not None:
+                design_args_doc = default_pool_design_args()
+                design_overrides = merge_design_overrides(
+                    design_args_doc,
+                    self.run_args.get("design_cli_overrides"),
+                    design_input_path=design_input_path,
+                )
+                snapshot_design_args(
+                    design_args_artifact_path,
+                    design_args_doc,
+                    overrides=design_overrides,
+                    source_name="design_input_path",
                 )
                 mlflow.log_artifact(design_args_artifact_path)
                 if self.verbose:
