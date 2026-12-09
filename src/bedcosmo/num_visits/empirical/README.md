@@ -14,8 +14,8 @@ under `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/`, with `~/scratch`
 as the fallback scratch root.
 
 A direct joint-pattern spline can be built into `<source>/joint_prior/`. The
-completed `joint_prior_flow.pt` is also saved in `<source>/` beside
-`sed_prior_kde_native.joblib`. Its matching template bank and build diagnostics
+completed `joint_spline_prior.pt` is also saved in `<source>/` beside
+`ilr_kde.joblib`. Its matching template bank and build diagnostics
 stay under `joint_prior/`. Set `density_type: joint_pattern_flow` to use the
 spline or `density_type: kde` to use the ILR KDE from the same source path.
 
@@ -64,8 +64,8 @@ python -m bedcosmo.num_visits.empirical.build_prior \
   --prior-dir /data/bedcosmo/desi6
 ```
 
-The KDE writes `sed_prior_kde_native.joblib` beside the coefficient table.
-The spline writes `joint_prior_flow.pt` there and keeps its fit split, diagnostics,
+The KDE writes `ilr_kde.joblib` beside the coefficient table.
+The spline writes `joint_spline_prior.pt` there and keeps its fit split, diagnostics,
 and template snapshot under `joint_prior/`. Both use the same source build;
 the direct spline uses the source's recorded redshift bounds, which also define
 the template extrapolation range. Endpoint observations are moved inward by a
@@ -78,17 +78,27 @@ Gaussian coordinates and are omitted.
 For an EAZY coefficient build, use `--source eazy --method kde`. The direct-fit
 spline currently requires a DESI-learned source.
 
-The completed directory contains a BED config: `prior_args.yaml` for KDE and
-`prior_args_spline.yaml` for the direct spline. Pass its absolute path with
-`--prior-args-path`. The spline posterior requires `--flow-type MaskNSF
---transform-input true`:
+Select the completed build by its directory name under
+`$SCRATCH/bedcosmo/num_visits/empirical_prior/`. BED reads the features and
+default plot bounds from the fitted density. The optional `prior_args.yaml`
+can set runtime options and plot overrides. The launcher chooses the spline
+with a `MaskNSF` posterior when `joint_spline_prior.pt` is present, or the ILR
+KDE with an `NSF` posterior when only the KDE is present. Use
+`--prior-density-type kde` to choose the KDE when both have been built.
 
 ```bash
-./submit.sh train num_visits empirical \
-  --prior-args-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/prior_args_spline.yaml" \
-  --flow-type MaskNSF --transform-input true
+./submit.sh train num_visits empirical --prior desi8
+./submit.sh train num_visits empirical --prior eazy6
 ```
 
+To use a build outside the standard scratch directory, pass an explicit
+`--prior-args-path` with its `prior_dir` and `density_type`.
+
+Existing checkpoints can be renamed to the current artifact filenames without
+refitting. For a joint spline build, rename both the root checkpoint and its
+copy under `joint_prior/`, and update the filename key in the
+`joint_prior/build_provenance.json` output hashes. Historical run snapshots
+can be loaded with the code revision that created them.
 
 ### Prior methods
 
@@ -144,9 +154,9 @@ $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12/
   healpix/hp23040/desi_eazy_empirical_weights.csv
   healpix/hp27257/...
   desi_eazy_empirical_weights.csv
-  sed_prior_kde_native.joblib
-  sed_prior_kde_gaussianized.joblib
-  sed_prior_kde_native.json
+  ilr_kde.joblib
+  ilr_kde_gaussianized.joblib
+  ilr_kde.json
 ```
 
 The shared DESI input is `$SCRATCH/bedcosmo/desi/tiny_dr1/`. Every prior build
@@ -284,8 +294,8 @@ that the parameter file exists under that build's `templates/` directory.
 | `desi_get_dr_subset.py` | Download DESI DR1 coadd + redrock for selected HEALPix patches |
 | `eazy/fit_eazy_weights_to_desi.py` | Per-galaxy NNLS template fit → weights CSV + fit diagnostics |
 | `eazy/combine_healpix_weights.py` | Concatenate per-patch CSVs into one training table |
-| `fit_sed_prior_kde.py` | Train KDE + gaussianizer (+ offline y-KDE diagnostic) → `sed_prior_kde_native.joblib` |
-| `train_sed_prior_flow.py` | Train native and gaussianized normalizing flows over the prior → `sed_prior_flow_*.pt` (used by configured `density_type: flow`). The flow itself (`PriorFlow`, `train_prior_flow`) is the shared `bedcosmo.prior_flow` |
+| `fit_sed_prior_kde.py` | Train KDE + gaussianizer (+ offline y-KDE diagnostic) → `ilr_kde.joblib` |
+| `train_sed_prior_flow.py` | Train native and gaussianized normalizing flows over the prior → `ilr_flow_*.pt` (used by configured `density_type: flow`). The flow itself (`PriorFlow`, `train_prior_flow`) is the shared `bedcosmo.prior_flow` |
 | `validate_prior_flow.py` | A/B the trained flow(s) against the KDE (panels + getdist triangles, both spaces) |
 | `eazy/run_healpix_fits.sh` | Batch EAZY fits only (no combine/KDE) |
 | `eazy/run_healpix_diagnostic_plots.sh` | Per-patch `--plot-only` triangles + cross-patch comparison |
@@ -308,8 +318,8 @@ that the parameter file exists under that build's `templates/` directory.
 | **Configured prior build** | `num_visits/empirical_prior/desi8/` |
 | Per-patch fits | `num_visits/empirical_prior/eazy12/healpix/hp{HEALPIX}/` |
 | Combined weights | `num_visits/empirical_prior/eazy12/desi_eazy_empirical_weights.csv` |
-| KDE artifact | `num_visits/empirical_prior/<source>/sed_prior_kde_native.joblib` |
-| gaussianized KDE (offline diagnostic) | `num_visits/empirical_prior/<source>/sed_prior_kde_gaussianized.joblib` |
+| KDE artifact | `num_visits/empirical_prior/<source>/ilr_kde.joblib` |
+| gaussianized KDE (offline diagnostic) | `num_visits/empirical_prior/<source>/ilr_kde_gaussianized.joblib` |
 | Training config | [`prior_args_empirical.yaml`](../../../../experiments/num_visits/prior_args_empirical.yaml) (`prior_dir: null` resolves from `template_source` at snapshot) |
 
 `num_visits/desi_training_data/desi_candidate_manifest.csv` is the shared
@@ -368,7 +378,7 @@ eazy/build_source.py  (one command; steps skip existing outputs)
   Step 2  eazy/fit_eazy_weights_to_desi.py  →  num_visits/<build>/healpix/hp*/desi_eazy_empirical_weights.csv
   Step 3  eazy/combine_healpix_weights.py   →  num_visits/<build>/desi_eazy_empirical_weights.csv
 empirical/build_prior.py --source eazy --method kde
-          fit_sed_prior_kde.py → sed_prior_kde_native.joblib
+          fit_sed_prior_kde.py → ilr_kde.joblib
         ↓
 diagnostic_plots.py all         →  diagnostics/{clr_triangle,redshift_histograms,...}/
 eazy/run_healpix_diagnostic_plots.sh → per-patch fit triangles (optional; skipped during build)
@@ -512,7 +522,7 @@ Or all patches: `./eazy/run_healpix_diagnostic_plots.sh`
 | `--gaussianizer-fit-source` | `kde` (`--gaussianizer-fit-samples`, default 1e7 reference draws, all used for the CDF tables) |
 | `--gaussianizer-whitening` | `cholesky` |
 | `--sample` | `20000` (post-save diagnostic triangles) |
-| `--no-gaussianized-kde` | off (by default also writes `sed_prior_kde_gaussianized.joblib`) |
+| `--no-gaussianized-kde` | off (by default also writes `ilr_kde_gaussianized.joblib`) |
 | `--gaussianized-kde-samples` | `50000` |
 
 Legacy **`--support-mode masked`** applies a random training-galaxy zero pattern after sampling; large LSST mag shifts — not recommended for production.
@@ -526,26 +536,26 @@ python -m bedcosmo.num_visits.empirical.fit_sed_prior_kde \
   --build-name empirical_prior/eazy12
 ```
 
-Paths default from `paths.py` (`desi_eazy_empirical_weights.csv` and `sed_prior_kde_native.joblib` under the build directory). Requires `torch` (use `bedcosmo` env).
+Paths default from `paths.py` (`desi_eazy_empirical_weights.csv` and `ilr_kde.joblib` under the build directory). Requires `torch` (use `bedcosmo` env).
 
 The gaussianizer's per-feature CDF tables (5000 grid points) are built from every reference draw. Each grid segment then holds about draws/5000 of them, and `transform_input=True` posteriors inherit that segment's slope noise, roughly 1/sqrt(draws/5000), as stripes, and as empty slices where a segment gets no draws. With 1e7 draws the noise is ~2%; the old 1e5 draws, capped to 50k rows, gave 25–40%.
 
-To refit only the gaussianizer of an existing build (same KDE and seed, so the prior is unchanged), rewriting `sed_prior_kde_native.joblib`, its `.json` and `sed_prior_kde_gaussianized.joblib` in place:
+To refit only the gaussianizer of an existing build (same KDE and seed, so the prior is unchanged), rewriting `ilr_kde.joblib`, its `.json` and `ilr_kde_gaussianized.joblib` in place:
 
 ```bash
 python -m bedcosmo.num_visits.empirical.fit_sed_prior_kde refit-gaussianizer \
-  $SCRATCH/bedcosmo/num_visits/empirical_prior/desi6/sed_prior_kde_native.joblib
+  $SCRATCH/bedcosmo/num_visits/empirical_prior/desi6/ilr_kde.joblib
 ```
 
-Anything trained in gaussianized coordinates must then be retrained: `sed_prior_flow_gaussianized.pt` (`./scripts/train_prior_flow.sh`) and any `transform_input=True` runs on that prior.
+Anything trained in gaussianized coordinates must then be retrained: `ilr_flow_gaussianized.pt` (`./scripts/train_prior_flow.sh`) and any `transform_input=True` runs on that prior.
 
 ### Artifacts
 
 | File | Contents |
 |------|----------|
-| `sed_prior_kde_native.joblib` | KDE, scaler, `training_x`, **NF gaussianizer** (`gaussianizer_state`), bounds, metadata |
-| `sed_prior_kde_gaussianized.joblib` | Offline diagnostic KDE in gaussianized coords (auto-fit at build; not snapshotted / not used at runtime — EIG uses `sed_prior_flow_gaussianized.pt` or the N(0,I) shortcut) |
-| `sed_prior_kde_native.json` | Metadata summary |
+| `ilr_kde.joblib` | KDE, scaler, `training_x`, **NF gaussianizer** (`gaussianizer_state`), bounds, metadata |
+| `ilr_kde_gaussianized.joblib` | Offline diagnostic KDE in gaussianized coords (auto-fit at build; not snapshotted / not used at runtime — EIG uses `ilr_flow_gaussianized.pt` or the N(0,I) shortcut) |
+| `ilr_kde.json` | Metadata summary |
 | `kde_samples_*.png` | Diagnostic triangles when `--sample > 0` |
 | `training_gaussianized_triangle.png` | Gaussianized training/coords |
 
@@ -595,19 +605,19 @@ gaussianized, half the cores each).
 ```bash
 # auto SLURM/local launcher (run from this directory)
 ./train_prior_flow.sh --space both \
-  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
+  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/ilr_kde.joblib" \
   --out-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8"
 
 # or submit the SLURM job directly (CPU node, account desi)
 sbatch scripts/slurm/train_prior_flow.sh \
   --space both \
-  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
+  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/ilr_kde.joblib" \
   --out-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
   --n 100000 --epochs 400
 
 # or run the module directly (cap threads on a login node)
 python -m bedcosmo.num_visits.empirical.train_sed_prior_flow \
-  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
+  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/ilr_kde.joblib" \
   --out-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
   --space both --threads 8
 ```
@@ -617,8 +627,8 @@ Reads the KDE from `get_prior_kde_path()` (override `--kde-path`) and writes bes
 
 ```text
 $SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/
-  sed_prior_flow_native.pt              sed_prior_flow_native_train.log
-  sed_prior_flow_gaussianized.pt        sed_prior_flow_gaussianized_train.log
+  ilr_flow_native.pt              ilr_flow_native_train.log
+  ilr_flow_gaussianized.pt        ilr_flow_gaussianized_train.log
   prior_flow_training_native.png        prior_flow_training_gaussianized.png
 ```
 
@@ -638,13 +648,13 @@ and read-only. Two axes — `--space {native,gaussianized,both}` and `--plot {pa
 ```bash
 # Everything for the configured DESI8 source (both spaces, panels + triangles).
 python -m bedcosmo.num_visits.empirical.validate_prior_flow \
-  --artifact "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
+  --artifact "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/ilr_kde.joblib" \
   --threads 8
 
 # alternate prior build (eazy6, eazy12-t1-t7, …): point at its native KDE joblib;
 # flow .pt files are resolved automatically from the same directory
 python -m bedcosmo.num_visits.empirical.validate_prior_flow \
-  --artifact $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12-t1-t7/sed_prior_kde_native.joblib \
+  --artifact $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12-t1-t7/ilr_kde.joblib \
   --threads 8
 
 # just the native panel (fast)
@@ -1087,7 +1097,7 @@ fresh draws and LSST photometry, and creates physical and conditional-Gaussian
 sample triangles. It snapshots the coefficient table, template bank and upstream
 provenance; writes its own `build_provenance.json`, `request.json` and `build.log`;
 and fingerprints source and output artifacts. The `joint_prior/` output must
-be new; on success the checkpoint is also saved as `<source>/joint_prior_flow.pt`
+be new; on success the checkpoint is also saved as `<source>/joint_spline_prior.pt`
 beside the KDE. The builder does not rerun NMF, coefficient fitting or template extension.
 An active-count group without eligible validation rows keeps its training rows
 and uses the final epoch. Its provenance records zero validation rows and no
@@ -1149,7 +1159,7 @@ guide reconstruction independent of external prior files.
 ```yaml
 template_source: desi8       # or eazy12 / eazy6
 reduced_templates: null      # EAZY only: e.g. "t7,t10"
-density_type: flow           # flow needs sed_prior_flow_*.pt in prior_dir; kde also available
+density_type: flow           # flow needs ilr_flow_*.pt in prior_dir; kde also available
 ```
 
 CLI overrides:
@@ -1191,7 +1201,7 @@ For empirical runs, **`param_bijector` is loaded from the KDE artifact** (`build
 
 ```bash
 python -m bedcosmo.num_visits.empirical.diagnose_transform_input \
-  --kde-path $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12/sed_prior_kde_native.joblib
+  --kde-path $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12/ilr_kde.joblib
 ```
 
 Writes physical \((a_k, \log s, z)\) and post-transform Gaussian triangles.
@@ -1344,9 +1354,9 @@ Legacy layouts (`desi_eazy_hp*` at scratch root, `desi_eazy_empirical_prior_full
 | EAZY fit | **NNLS**, **L1** norm, **`z_min=0.01`**, all candidates (no `--n-max`) |
 | KDE | **ILR**, **smooth**, \(\varepsilon=10^{-5}\), bandwidth **0.3** |
 | NF bijector | **`gaussianizer_state` in KDE artifact** (not rebuilt at train/eval) |
-| y-KDE (offline) | **`sed_prior_kde_gaussianized.joblib`** beside KDE (diagnostic only; runtime uses prior flows) |
-| **Prior flow** | `prior_flow --kde-path <source>/sed_prior_kde_native.joblib --out-dir <source> --space both` → both `sed_prior_flow_*.pt` files |
-| Validate flow | `validate_prior_flow --threads 8` (non-default build: `--artifact …/sed_prior_kde_native.joblib`) |
+| y-KDE (offline) | **`ilr_kde_gaussianized.joblib`** beside KDE (diagnostic only; runtime uses prior flows) |
+| **Prior flow** | `prior_flow --kde-path <source>/ilr_kde.joblib --out-dir <source> --space both` → both `ilr_flow_*.pt` files |
+| Validate flow | `validate_prior_flow --threads 8` (non-default build: `--artifact …/ilr_kde.joblib`) |
 | Training | `template_source` / `reduced_templates` at snapshot; runtime uses `artifacts/empirical/` |
 | Fit diagnostics | `./eazy/run_healpix_diagnostic_plots.sh` |
 | KDE diagnostics | `diagnostic_plots all --prior-dir .../empirical_prior/eazy12` |

@@ -61,7 +61,10 @@ def prior(tmp_path):
         "upper": np.array([10.0, 2.0]),
         "feature_names": ["a1", "a2", "a3", "log_c_scale", "z"],
         "flow_config": config,
-        "build_provenance": {"template": {"template_param": "test.param"}},
+        "build_provenance": {
+            "template": {"template_param": "test.param"},
+            "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
+        },
     }
     groups = {
         m: {
@@ -73,7 +76,7 @@ def prior(tmp_path):
         for m in [1, 2, 3]
     }
     model = JointPriorFlow(metadata, groups)
-    model.save(tmp_path / "joint_prior_flow.pt")
+    model.save(tmp_path / "joint_spline_prior.pt")
     return model
 
 
@@ -165,7 +168,7 @@ def test_joint_prior_pool_snapshot_and_frozen_source_resolution(prior, tmp_path)
     frozen = resolve_runtime_prior_root(artifacts_dir=dest, prior_dir=tmp_path / "missing")
     assert frozen == dest / "empirical"
     loaded = EmpiricalSedPrior.from_joint_path(
-        frozen / "joint_prior_flow.pt", pool_size=1000, device="cpu"
+        frozen / "joint_spline_prior.pt", pool_size=1000, device="cpu"
     )
     assert loaded.parameterization == "weights"
     assert loaded.pool.pool.shape == (1000, 5)
@@ -193,45 +196,54 @@ def test_colocated_joint_prior_snapshots_its_own_template_bank(prior, tmp_path):
     dest = tmp_path / "run/artifacts"
     snapshot_sed_prior(args, dest)
     frozen = dest / "empirical"
-    assert (frozen / "joint_prior_flow.pt").read_bytes() == (
-        tmp_path / "joint_prior_flow.pt"
+    assert (frozen / "joint_spline_prior.pt").read_bytes() == (
+        tmp_path / "joint_spline_prior.pt"
     ).read_bytes()
     assert (frozen / "templates/test.param").read_text() == "1 new.dat 1.0\n"
     assert (frozen / "build_provenance.json").read_text() == '{"kind": "joint"}'
 
 
-def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path):
+def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path, monkeypatch):
     import pyro
 
     from bedcosmo.evaluate import Evaluator
     from bedcosmo.num_visits import NumVisits
     from bedcosmo.pyro_oed_src import LikelihoodDataset, nf_loss
+    from scripts.create_run import _parse_args, _snapshot_prior_args, _snapshot_sed_prior
 
-    (tmp_path / "templates").mkdir()
-    (tmp_path / "templates/test.param").write_text("1 c1.dat 1.0\n2 c2.dat 1.0\n3 c3.dat 1.0\n")
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["create_run.py", "--cosmo-exp", "num_visits", "--cosmo-model", "empirical",
+         "--prior", "desi3", "--prior-pool-size", "1000"],
+    )
+    root = tmp_path / "bedcosmo/num_visits/empirical_prior/desi3"
+    (root / "templates").mkdir(parents=True)
+    (tmp_path / "joint_spline_prior.pt").rename(root / "joint_spline_prior.pt")
+    (root / "build_provenance.json").write_text("{}")
+    np.savez(root / "joint_kde_fit.npz", training_rows=prior.sample(100))
+    (root / "templates/test.param").write_text("1 c1.dat 1.0\n2 c2.dat 1.0\n3 c3.dat 1.0\n")
     for i in range(1, 4):
-        np.savetxt(tmp_path / f"templates/c{i}.dat", np.array([[900.0, 1.0], [15000.0, 1.0]]))
-    args = {
-        "density_type": "joint_pattern_flow",
-        "prior_dir": str(tmp_path),
-        "template_param": "test.param",
-        "flux_unit_scale": 1e-17,
-        "template_norm_min": 3600.0,
-        "template_norm_max": 4200.0,
-        "prior_pool_size": 1000,
-        "parameters": {
-            name: {"distribution": {"type": "empirical"}}
-            for name in prior.metadata["feature_names"]
-        },
-    }
+        np.savetxt(root / f"templates/c{i}.dat", np.array([[900.0, 1.0], [15000.0, 1.0]]))
+    artifacts = tmp_path / "run/artifacts"
+    artifacts.mkdir(parents=True)
+    cli = _parse_args()
+    _snapshot_prior_args(cli, str(tmp_path), artifacts)
+    _snapshot_sed_prior(cli, artifacts)
+    args = yaml.safe_load((artifacts / "prior_args.yaml").read_text())
+    root.rename(root.with_name("moved"))
     experiment = NumVisits(
         prior_args=args,
+        artifacts_dir=artifacts,
         design_args={"input_type": "nominal"},
         cosmo_model="empirical",
         device="cpu",
         transform_input=False,
     )
     assert experiment.cosmo_params == prior.metadata["feature_names"]
+    assert Path(experiment.sed_prior.path) == artifacts / "empirical/joint_spline_prior.pt"
+    assert experiment.prior_args["parameters"]["z"]["plot"] == {"lower": 0.0, "upper": 2.0}
+    assert len(experiment.sed_prior.pool.pool) == 1000
     rows = experiment.sed_prior.sample_batch(100)
     fractions, log_s, z = experiment._empirical_rows_to_physical(rows, (100,))
     torch.testing.assert_close(fractions, rows[:, :3])
@@ -255,6 +267,44 @@ def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path):
     assert evaluator._normalize_marginal_subsets(None) == []
     with pytest.raises(ValueError, match="k-NN"):
         evaluator._normalize_marginal_subsets([["z"]])
+
+
+@pytest.mark.parametrize(
+    ("density", "posterior"), [("joint_pattern_flow", "MaskNSF"), ("kde", "NSF")]
+)
+def test_train_attach_chooses_posterior_from_frozen_prior(tmp_path, monkeypatch, density, posterior):
+    import mlflow
+
+    from bedcosmo.train import Trainer
+
+    original_tracking_uri = mlflow.get_tracking_uri()
+    mlflow.set_tracking_uri(f"file:{tmp_path}/mlruns")
+    monkeypatch.delenv("LOCAL_RANK", raising=False)
+    monkeypatch.setattr("torch.distributed.broadcast_object_list", lambda *args, **kwargs: None)
+    monkeypatch.setattr(Trainer, "_broadcast_variables", lambda self, tensors: None)
+    experiment = mlflow.set_experiment("empirical")
+    run = mlflow.MlflowClient().create_run(experiment.experiment_id)
+    artifacts = Path(run.info.artifact_uri.removeprefix("file://"))
+    artifacts.mkdir(parents=True, exist_ok=True)
+    (artifacts / "prior_args.yaml").write_text(f"density_type: {density}\n")
+    trainer = Trainer.__new__(Trainer)
+    trainer.global_rank = 0
+    trainer.device = "cpu"
+    trainer.storage_path = str(tmp_path)
+    trainer.mlflow_exp = "empirical"
+    trainer.run_args = {
+        "attach_run_id": run.info.run_id,
+        "cosmo_model": "empirical",
+        "flow_type": "auto",
+        "n_particles_per_device": 1,
+    }
+    try:
+        trainer._init_run()
+        assert trainer.run_args["flow_type"] == posterior
+        assert mlflow.get_run(run.info.run_id).data.params["flow_type"] == posterior
+    finally:
+        mlflow.end_run()
+        mlflow.set_tracking_uri(original_tracking_uri)
 
 
 def test_pattern_loss_uses_saved_transform_once(prior):

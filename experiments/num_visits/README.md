@@ -125,8 +125,7 @@ Each parameter entry contains:
 - **`prior_args_gamma.yaml`** -- `z ~ Gamma(shape=3.0, z_0=0.3)`, a more realistic galaxy redshift distribution.
 - **`prior_args_bbt.yaml`** -- the gamma `z` prior plus a broad `T ~ Uniform(4000, 10000)` K (for `bbt`). Band normalization lets `T` span a wide color range without cool sources dropping out of the LSST bands.
 - **`prior_args_bbtm.yaml`** -- the gamma `z` prior plus `T ~ Uniform(4000, 10000)` K and `M_ref ~ Uniform(-22, -20)` (for `bbtm`). `M_ref` is the rest-frame AB absolute magnitude at `ref_wavelength`; under `norm_mode: monochromatic` the SED amplitude is pinned to it, so brightness (`M_ref`) and color (`T`) are decoupled and cooling does not dim the source in-band. The range straddles a bright super-L* galaxy (-22) and a fainter one (-20); `M* ~ -21` for the local luminosity function.
-- **`prior_args_joint.yaml`** -- the default joint-pattern spline prior over physical fractions, log amplitude and redshift, used with `MaskNSF` and `transform_input: true`.
-- **`prior_args_empirical.yaml`** -- the optional ILR prior over `f1..f_{K-1}`, `log_c_scale`, and `z`. Select an EAZY bank with `template_source: {eazy12, eazy6}` or a direct-DESI build by its directory name (for example `desi4`, `desi6`, or `desi8`). EAZY also supports `reduced_templates: "t7,t10"` (`null` selects the full bank). This YAML selects `density_type: flow`; use `kde` to select the ILR KDE. See [Optional ILR backends](#optional-ilr-backends).
+- **`prior_args_joint.yaml`** and **`prior_args_empirical.yaml`** -- explicit YAML configurations for the joint spline and ILR paths. For a named build, use [`--prior`](#select-an-empirical-prior).
 
 ## Likelihood Model
 
@@ -247,30 +246,33 @@ Defines which parameters belong to each named training variant. `train_args.yaml
 
 ### Optional ILR backends
 
-For ILR runs, choose the SED bank with `template_source` / `reduced_templates`
-in [`prior_args_empirical.yaml`](prior_args_empirical.yaml) (or
-`--prior-template-source` / `--prior-reduced-templates`). Pass `--prior-args-path
-prior_args_empirical.yaml --flow-type NSF` to select the ILR configuration and its
-continuous posterior, or use a generated KDE prior YAML. These backends represent
-the fractions with `K-1` log-ratio coordinates:
+For an ILR run, select a built KDE with `--prior eazy6` or choose the KDE in a
+build that also contains a spline with `--prior desi8 --prior-density-type kde`.
+The default posterior for both ILR backends is `NSF`. They represent the
+fractions with `K-1` log-ratio coordinates.
 
-- **`flow`** uses a trained normalizing flow over the ILR features. Train the native and Gaussianized checkpoints with `python -m bedcosmo.num_visits.empirical.train_sed_prior_flow --space both`.
-- **`kde`** uses the fitted ILR density in `sed_prior_kde_native.joblib`.
+- **`flow`** uses a trained normalizing flow over the ILR features. Train the native and Gaussianized checkpoints with `python -m bedcosmo.num_visits.empirical.train_sed_prior_flow --space both` and select them with `--prior-density-type flow`.
+- **`kde`** uses the fitted ILR density in `ilr_kde.joblib`.
 
 Either way, training draws from a GPU-resident pool of prior samples (drawn from the flow, or KDE samples) and integrates the template SEDs on the GPU. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
 
-### Joint-pattern empirical default
+### Select an empirical prior
 
-The default [`prior_args_joint.yaml`](prior_args_joint.yaml) selects the DESI8
-joint spline under `$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/`. With
-`SCRATCH` unset it uses `~/scratch`. The public parameters are the physical
-fractions `a1..a8`, `log_c_scale`, and `z`, with exact inactive zeros and singleton
-atoms. The training defaults select `MaskNSF`, all target parameters, and
-`transform_input: true`:
+Pass the build directory name under `$SCRATCH/bedcosmo/num_visits/empirical_prior/`.
+With `SCRATCH` unset the launcher uses `~/scratch`. If you omit `--prior`, it
+selects `desi8`. The default density is the joint spline when present and the
+ILR KDE otherwise. The spline uses `MaskNSF` and `transform_input: true` by
+default. Its fitted artifact defines the physical fraction names, `log_c_scale`,
+and `z`, with exact inactive zeros and singleton atoms.
 
 ```bash
-./submit.sh train num_visits empirical
+./submit.sh train num_visits empirical --prior desi8
+./submit.sh train num_visits empirical --prior eazy6
 ```
+
+The artifact defines the parameter order and default plot ranges. A build's
+optional `prior_args.yaml` can set runtime options such as `prior_pool_size`
+and override plot ranges under `parameters.<name>.plot`.
 
 The posterior learns a categorical activation-pattern distribution conditioned
 on photometry and visits, plus conditional spline flows within each continuous
@@ -353,21 +355,19 @@ reuses those coefficients and the extrapolated templates.
 ```bash
 export SCRATCH="${SCRATCH:-$HOME/scratch}"
 SOURCE="$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8"
-PRIOR="$SOURCE/joint_prior"
 python -m bedcosmo.num_visits.empirical.build_prior --source desi --method spline \
   --prior-dir "$SOURCE" \
   --epochs 100 --direct-multiscale-steps 1000 --seed 197
 
 ./submit.sh train num_visits empirical --local --gpus 1 --debug \
-  --prior-args-path prior_args_joint.yaml --prior-prior-dir "$SOURCE" \
-  --flow-type MaskNSF --transform-input true \
+  --prior desi8 \
   --total-steps 20 --n-particles-per-device 25
 ```
 
 The build reserves roughly 20% of rows per sufficiently populated exact
 mask for checkpoint selection, fits a 96-wide, five-transform, 12-bin
 spline directly on the remaining rows, then applies the same multiscale
-objective as the large-spline audit. It writes `joint_prior_flow.pt` beside
+objective as the large-spline audit. It writes `joint_spline_prior.pt` beside
 the source KDE in `$SOURCE`, with the flow's own templates, validation
 diagnostics, provenance, and saved split under `$SOURCE/joint_prior/`.
 The joint KDE artifact is built from the fit partition and used for

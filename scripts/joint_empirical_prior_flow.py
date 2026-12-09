@@ -32,6 +32,10 @@ def main():
         load_prior_training_table,
         load_sed_prior_kde,
     )
+    from bedcosmo.num_visits.empirical.paths import (
+        JOINT_SPLINE_PRIOR_FILENAME,
+        SED_PRIOR_KDE_NATIVE_FILENAME,
+    )
 
     torch.set_num_threads(args.threads)
     prior_dir, out = args.prior_dir.resolve(), args.output_dir.resolve()
@@ -40,7 +44,7 @@ def main():
     if args.bandwidth <= 0:
         raise ValueError("NF target needs positive KDE bandwidth")
     out.mkdir(parents=True, exist_ok=False)
-    artifact_path = prior_dir / "sed_prior_kde_native.joblib"
+    artifact_path = prior_dir / SED_PRIOR_KDE_NATIVE_FILENAME
     metadata = load_sed_prior_kde(artifact_path)["metadata"]
     csv_path = prior_dir / "desi_eazy_empirical_weights.csv"
     table = load_prior_training_table(
@@ -73,10 +77,11 @@ def main():
     )
     model.metadata["source_sha256"] = request["source_sha256"]
     model.metadata["feature_names"] = names
-    model.save(out / "joint_prior_flow.pt")
+    checkpoint_path = out / JOINT_SPLINE_PRIOR_FILENAME
+    model.save(checkpoint_path)
     np.savez_compressed(out / "joint_kde_fit.npz", training_rows=rows, bandwidth=args.bandwidth)
     (out / "training.json").write_text(json.dumps(model.metadata["training_groups"], indent=2))
-    print(f"Saved {out/'joint_prior_flow.pt'}", flush=True)
+    print(f"Saved {checkpoint_path}", flush=True)
 
 
 if __name__ == "__main__":

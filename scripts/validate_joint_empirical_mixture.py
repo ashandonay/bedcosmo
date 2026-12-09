@@ -105,7 +105,7 @@ def run(samples_path, prior_dir, output_dir, *, n_samples=1000):
     output_dir.mkdir(parents=True, exist_ok=False)
     with np.load(samples_path) as saved:
         rows, names = saved["training"], saved["feature_names"].tolist()
-    metadata = load_sed_prior_kde(prior_dir / "sed_prior_kde_native.joblib")["metadata"]
+    metadata = load_sed_prior_kde(prior_dir / "ilr_kde.joblib")["metadata"]
     csv_path = prior_dir / "desi_eazy_empirical_weights.csv"
     table = load_prior_training_table(
         csv_path, z_min=metadata["z_min"], max_chi2_dof=metadata["max_chi2_dof"]

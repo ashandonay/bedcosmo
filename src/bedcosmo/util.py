@@ -1941,6 +1941,7 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
     run_args = dict(parsed_args)
     design_input_path_supplied = parsed_args.get("design_input_path") is not None
     design_args_path_supplied = bool(parsed_args.get("design_args_path"))
+    prior_supplied = parsed_args.get("prior") is not None
 
     for key, default in yaml_config.items():
         cli_value = run_args.get(key)
@@ -1959,6 +1960,7 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
         extra = parse_extra_args(unknown_argv)
         design_input_path_supplied |= "design_input_path" in extra
         design_args_path_supplied |= bool(extra.get("design_args_path"))
+        prior_supplied |= "prior" in extra
         if "central_params" in extra:
             base = _central_params_as_dict(run_args.get("central_params"))
             base.update(_central_params_as_dict(extra.pop("central_params")))
@@ -1971,6 +1973,12 @@ def finalize_train_run_args(parsed_args, yaml_config, unknown_argv=None):
 
     if design_args_path_supplied and not design_input_path_supplied:
         run_args.pop("design_input_path", None)
+    if not prior_supplied and (run_args.get("prior_args_path") or run_args.get("prior_flow_path")):
+        run_args.pop("prior", None)
+    if run_args.get("resume_id") or run_args.get("restart_id"):
+        if prior_supplied:
+            raise ValueError("Resumed and restarted runs use the prior frozen in the original run")
+        run_args.pop("prior", None)
 
     # Also catch --prior-* that argparse accepted as known extras somehow, or
     # flat prior_* keys left in run_args from YAML mistakes.

@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.5.1] - 2026-12-09
+
+### Added
+
+- Select a built NumVisits empirical prior by its scratch directory name with `--prior`. Training chooses the posterior type from the snapshotted density.
+
+### Changed
+
+- Empirical prior artifacts supply parameter names and default plot bounds. The build's `prior_args.yaml` can provide runtime settings and plot overrides.
+- Prior artifact filenames identify the representation. Joint splines use `joint_spline_prior.pt`. ILR artifacts use `ilr_kde.joblib`, `ilr_flow_native.pt`, and `ilr_flow_gaussianized.pt`. Historical run snapshots can be loaded with their original code revision.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

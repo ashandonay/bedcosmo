@@ -92,7 +92,7 @@ def test_prior_only_cli_rebuilds_selection_without_changing_factors(saved_build,
     meta = json.loads((prior / "build_provenance.json").read_text())
     assert meta["selection"]["prior_z_max"] == pytest.approx(1.28)
     assert meta["factorization"]["method"] == "Nearly-NMF"
-    assert not (prior / "sed_prior_kde_native.joblib").exists()
+    assert not (prior / "ilr_kde.joblib").exists()
     assert (prior / "prior_args.yaml").exists()
     assert (prior / "template_redshifts.png").stat().st_size > 0
     assert (prior / "template_extrapolation.png").stat().st_size > 0
@@ -155,7 +155,8 @@ def test_prior_only_resolves_saved_settings_without_changing_request(saved_build
     assert config["template_param"] == "desi2.param"
     assert config["template_norm_min"] == 3600.0
     assert config["template_norm_max"] == 4200.0
-    assert set(config["parameters"]) == {"f1", "log_c_scale", "z"}
+    assert config["prior_dir"] == str(prior)
+    assert config["flux_unit_scale"] == 1e-17
     selection = json.loads((prior / "build_provenance.json").read_text())["selection"]
     assert selection["prior_z_min"] == 0.5
     assert selection["prior_z_max"] == pytest.approx(1.28)

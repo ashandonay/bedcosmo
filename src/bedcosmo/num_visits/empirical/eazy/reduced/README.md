@@ -138,8 +138,8 @@ Each build writes:
 
 - `desi_eazy_empirical_weights.csv`
 - `build_provenance.json`
-- `sed_prior_kde_native.joblib`
-- `sed_prior_kde_gaussianized.joblib`
+- `ilr_kde.joblib`
+- `ilr_kde_gaussianized.joblib`
 - KDE diagnostic triangle plots
 - `templates/<source>_<subset>.param` and copied selected components
 

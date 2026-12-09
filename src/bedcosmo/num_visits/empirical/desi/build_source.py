@@ -16,7 +16,6 @@ import yaml
 from ..diagnostics_plots import plot_template_redshifts
 from ..paths import BUILD_PROVENANCE_FILENAME, get_desi_training_data_dir, get_prior_build_dir
 from ..provenance import write_provenance
-from ..template_config import default_empirical_parameters
 from ..templates import load_two_column_template, read_template_param
 from .evaluate_factorization_methods import (
     evaluate_basis,
@@ -217,22 +216,10 @@ def write_prior_args(
     *,
     prior_dir: Path,
     template_param: Path,
-    rank: int,
     norm_min: float,
     norm_max: float,
-    log_scale: np.ndarray,
-    redshift: np.ndarray,
 ) -> Path:
     """Write a directly usable explicit NumVisits empirical-prior config."""
-    parameters = default_empirical_parameters(rank)
-    parameters["log_c_scale"]["plot"] = {
-        "lower": float(np.floor(np.nanmin(log_scale) * 2.0) / 2.0),
-        "upper": float(np.ceil(np.nanmax(log_scale) * 2.0) / 2.0),
-    }
-    parameters["z"]["plot"] = {
-        "lower": float(np.floor(np.nanmin(redshift) * 20.0) / 20.0),
-        "upper": float(np.ceil(np.nanmax(redshift) * 20.0) / 20.0),
-    }
     config = {
         "density_type": "kde",
         "prior_dir": str(prior_dir),
@@ -242,7 +229,6 @@ def write_prior_args(
         "flux_unit_scale": 1.0e-17,
         "prior_pool_size": 65536,
         "prior_pool_seed": 7,
-        "parameters": parameters,
         "constraints": {},
     }
     path.write_text(yaml.safe_dump(config, sort_keys=False))
@@ -345,7 +331,7 @@ def require_compatible_checkpoints(
         path.write_text(json.dumps(request, indent=2, sort_keys=True) + "\n")
 
 
-def finish_prior_build(output_dir, weights_table):
+def finish_prior_build(output_dir):
     """Write runtime config and diagnostics for a fresh or reused basis."""
     provenance_path = output_dir / BUILD_PROVENANCE_FILENAME
     metadata = json.loads(provenance_path.read_text())
@@ -354,11 +340,8 @@ def finish_prior_build(output_dir, weights_table):
         output_dir / "prior_args.yaml",
         prior_dir=output_dir,
         template_param=Path(template["template_param"]),
-        rank=template["rank"],
         norm_min=template["normalization"]["wave_min_aa"],
         norm_max=template["normalization"]["wave_max_aa"],
-        log_scale=weights_table.loc[weights_table["quality_pass"], "log_c_scale"].to_numpy(float),
-        redshift=weights_table.loc[weights_table["quality_pass"], "z"].to_numpy(float),
     )
     print(f"Wrote NumVisits prior config to {prior_args_path}")
     figure = plot_template_redshifts(output_dir, flux_max=12)
@@ -460,7 +443,7 @@ def rebuild_prior(args, output_dir):
         f"{int(table.quality_pass.sum()):,} quality-passing rows",
         flush=True,
     )
-    finish_prior_build(output_dir, table)
+    finish_prior_build(output_dir)
     print("Build a density with python -m bedcosmo.num_visits.empirical.build_prior")
 
 
@@ -804,7 +787,7 @@ def main() -> None:
     print(f"Wrote {len(weights_table):,} supported prior rows to {weights_path}")
     print(f"Wrote template bank to {param_path}")
     print(f"Wrote build provenance to {provenance_path}")
-    finish_prior_build(output_dir, weights_table)
+    finish_prior_build(output_dir)
 
 
 if __name__ == "__main__":

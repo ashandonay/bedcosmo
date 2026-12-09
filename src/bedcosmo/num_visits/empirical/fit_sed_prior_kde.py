@@ -32,10 +32,10 @@ Example:
     --weights-csv ~/scratch/bedcosmo/desi_eazy_empirical_prior_nnls/desi_eazy_empirical_weights.csv
 
 For ``transform_input=True`` runs, the build-prior gaussianizer inside
-``sed_prior_kde_native.joblib`` is the canonical NF input transform. Runtime prior
+``ilr_kde.joblib`` is the canonical NF input transform. Runtime prior
 entropy uses the trained PriorFlows (``prior_source: flow``) or the N(0,I)
 shortcut (``prior_source: kde``). An offline gaussianized-space KDE
-(``sed_prior_kde_gaussianized.joblib``) may still be written beside the native KDE
+(``ilr_kde_gaussianized.joblib``) may still be written beside the native KDE
 for diagnostics; it is not loaded by NumVisits.
 
 Legacy run-id helper (fit gaussianized KDE with a checkpoint bijector)::
@@ -759,7 +759,7 @@ def fit_and_save_gaussianized_kde(
     bandwidth: float | str | None = None,
     kernel: str = "gaussian",
 ) -> Path:
-    """Fit gaussianized-space KDE beside a scratch/build ``sed_prior_kde_native.joblib``."""
+    """Fit gaussianized-space KDE beside a scratch/build ``ilr_kde.joblib``."""
     kde_path = Path(kde_path).expanduser().resolve()
     artifact = load_sed_prior_kde(kde_path)
     gaussianized_artifact = fit_gaussianized_kde_from_artifact(
@@ -961,7 +961,7 @@ def main() -> None:
         "--out",
         type=Path,
         default=None,
-        help="Output .joblib path (default: <weights-dir>/sed_prior_kde_native.joblib).",
+        help="Output .joblib path (default: <weights-dir>/ilr_kde.joblib).",
     )
     parser.add_argument(
         "--build-provenance",
@@ -1535,7 +1535,7 @@ def refit_gaussianizer(
     transforms. Refits the gaussianizer on all of them and rewrites the
     artifact, its JSON sidecar and (if present) the gaussianized-KDE diagnostic.
     The KDE itself is untouched, so the prior is unchanged; anything trained in
-    gaussianized space (``sed_prior_flow_gaussianized.pt``, transform_input=True
+    gaussianized space (``ilr_flow_gaussianized.pt``, transform_input=True
     runs) must be retrained against the new gaussianizer.
     """
     kde_path = Path(kde_path).expanduser().resolve()
@@ -1579,9 +1579,9 @@ def refit_gaussianizer(
 
 def main_refit_gaussianizer(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Refit only the NF gaussianizer of a built sed_prior_kde_native.joblib.",
+        description="Refit only the NF gaussianizer of a built ilr_kde.joblib.",
     )
-    parser.add_argument("kde_path", help="Path to sed_prior_kde_native.joblib")
+    parser.add_argument("kde_path", help="Path to ilr_kde.joblib")
     parser.add_argument("--n-samples", type=int, default=DEFAULT_GAUSSIANIZER_FIT_SAMPLES)
     args = parser.parse_args(argv)
     refit_gaussianizer(args.kde_path, n_samples=args.n_samples)

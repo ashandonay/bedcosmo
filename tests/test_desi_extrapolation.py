@@ -151,7 +151,7 @@ def test_response_holdouts_are_paired_and_count_numerical_failures(
         basis=basis,
         estimated_template_ivar=np.ones_like(basis),
     )
-    (prior / "sed_prior_kde_native.joblib").write_bytes(b"mock KDE input")
+    (prior / "ilr_kde.joblib").write_bytes(b"mock KDE input")
     monkeypatch.setattr(
         fit_sed_prior_kde, "load_sed_prior_kde", lambda path: {"parameterization": "ilr"}
     )

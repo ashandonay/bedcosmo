@@ -30,7 +30,7 @@ reduced_templates: null
 #           Validate both flow spaces against the selected KDE artifact before use.
 #   "kde"  -- draw the pool from the frozen KDE plug-in instead (the pre-flow baseline; set
 #           this for a KDE A/B comparison).
-# The flow(s) (sed_prior_flow_native.pt / _gaussianized.pt) must exist in the resolved
+# The flow(s) (ilr_flow_native.pt and ilr_flow_gaussianized.pt) must exist in the resolved
 # prior build dir ($SCRATCH/bedcosmo/num_visits/empirical_prior/<variant>/).
 # Train them with:
 #   python -m bedcosmo.num_visits.empirical.train_sed_prior_flow --space both

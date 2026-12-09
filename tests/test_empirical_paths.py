@@ -59,7 +59,7 @@ def test_scratch_paths_use_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) 
         / "num_visits"
         / "empirical_prior"
         / "eazy12"
-        / "sed_prior_kde_native.joblib"
+        / "ilr_kde.joblib"
     )
 
     for variant in ("eazy12", "eazy6", "allow_zwarn", "no_unstable"):

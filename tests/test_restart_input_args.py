@@ -24,7 +24,7 @@ def restart_trainer(tmp_path):
     (src_artifacts / "design_args.yaml").write_text("labels: [a]\n")
     (src_artifacts / "emulators" / "ELG2.pt").write_bytes(b"elg2")
     (src_artifacts / "emulators" / "mean" / "LRG1.pt").write_bytes(b"lrg1")
-    (src_artifacts / "empirical" / "sed_prior_kde_native.joblib").write_bytes(b"kde")
+    (src_artifacts / "empirical" / "ilr_kde.joblib").write_bytes(b"kde")
 
     trainer = Trainer.__new__(Trainer)
     trainer.storage_path = str(storage)
@@ -45,7 +45,7 @@ def test_restart_copies_source_artifacts(restart_trainer):
     assert (new_artifacts / "design_args.yaml").read_text() == "labels: [a]\n"
     assert (new_artifacts / "emulators" / "ELG2.pt").read_bytes() == b"elg2"
     assert (new_artifacts / "emulators" / "mean" / "LRG1.pt").read_bytes() == b"lrg1"
-    assert (new_artifacts / "empirical" / "sed_prior_kde_native.joblib").read_bytes() == b"kde"
+    assert (new_artifacts / "empirical" / "ilr_kde.joblib").read_bytes() == b"kde"
 
 
 def test_fix_model_args_copies_architecture_from_source_run():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,17 +11,21 @@ from typing import Any, Callable, Sequence
 
 import numpy as np
 import torch
+import yaml
 
 from bedcosmo.prior_flow import SPACE_GAUSSIANIZED, SPACE_NATIVE, PriorFlow
 
 from .fit_sed_prior_kde import load_sed_prior_kde, sample_sed_prior
 from .paths import (
+    EMPIRICAL_PRIOR_ROOT_DIR,
+    JOINT_SPLINE_PRIOR_FILENAME,
     SED_PRIOR_KDE_GAUSSIANIZED_FILENAME,
     SED_PRIOR_KDE_NATIVE_FILENAME,
     TEMPLATE_BANK_SUBDIR,
     get_prior_build_dir,
     get_scratch_root,
 )
+from .provenance import template_settings_from_artifact
 
 EMPIRICAL_ARTIFACT_DIR = "empirical"
 SED_PRIOR_KDE_FILENAMES = {
@@ -28,8 +33,8 @@ SED_PRIOR_KDE_FILENAMES = {
     "gaussianized": SED_PRIOR_KDE_GAUSSIANIZED_FILENAME,
 }
 SED_PRIOR_FLOW_FILENAMES = {
-    SPACE_NATIVE: "sed_prior_flow_native.pt",
-    SPACE_GAUSSIANIZED: "sed_prior_flow_gaussianized.pt",
+    SPACE_NATIVE: "ilr_flow_native.pt",
+    SPACE_GAUSSIANIZED: "ilr_flow_gaussianized.pt",
 }
 
 PRIOR_SOURCE_KDE = "kde"
@@ -118,8 +123,8 @@ def resolve_prior_dir(
 ) -> Path:
     """Resolve the empirical prior build directory.
 
-    Contains ``sed_prior_kde_native.joblib`` and, when ``density_type=flow``, the
-    ``sed_prior_flow_*.pt`` files. When ``prior_args`` includes
+    Contains ``ilr_kde.joblib`` and, when ``density_type=flow``, the
+    ``ilr_flow_*.pt`` files. When ``prior_args`` includes
     ``template_source``, that (plus optional ``reduced_templates``) selects the
     build. Otherwise ``null`` / omitted ``prior_dir`` → default scratch build
     (``$SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12``).
@@ -147,17 +152,65 @@ def resolve_runtime_prior_root(
 ) -> Path:
     """Directory that holds the empirical prior files for this run.
 
-    Prefers the frozen ``artifacts/empirical/`` tree when present (contains the
-    native KDE and, for ``density_type=flow``, the flow ``.pt`` files). Otherwise
-    uses ``prior_dir`` or the default scratch build.
+    Uses the frozen ``artifacts/empirical/`` tree when present. A missing file
+    in that snapshot is an error when the selected density is loaded.
+    Runs without a snapshot use ``prior_dir`` or the default scratch build.
     """
     if artifacts_dir is not None:
         frozen_root = Path(artifacts_dir) / EMPIRICAL_ARTIFACT_DIR
-        if (frozen_root / SED_PRIOR_KDE_NATIVE_FILENAME).is_file() or (
-            frozen_root / "joint_prior_flow.pt"
-        ).is_file():
+        if frozen_root.is_dir():
             return frozen_root.resolve()
     return resolve_prior_dir(prior_dir=prior_dir)
+
+
+def named_empirical_prior_args(name: str, overrides: dict | None = None) -> dict:
+    """Resolve a built prior by name, with the fitted artifact as its source of metadata."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+        raise ValueError("--prior must be an empirical build name, such as desi8 or eazy6")
+    root = get_prior_build_dir(f"{EMPIRICAL_PRIOR_ROOT_DIR}/{name}").resolve()
+    config = root / "prior_args.yaml"
+    args = yaml.safe_load(config.read_text()) if config.is_file() else None
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise ValueError(f"{config} must contain a mapping")
+    overrides = overrides or {}
+    if {"prior_dir", "template_source", "reduced_templates", "source", "prior_source"} & overrides.keys():
+        raise ValueError("--prior selects the build directory; use --prior-density-type to select its density")
+    for key in ("template_source", "reduced_templates", "source", "prior_source"):
+        args.pop(key, None)
+    args.update(overrides)
+    spline = root / JOINT_SPLINE_PRIOR_FILENAME
+    kde = root / SED_PRIOR_KDE_NATIVE_FILENAME
+    if not spline.is_file() and not kde.is_file():
+        raise FileNotFoundError(f"No fitted empirical prior in {root}; run the empirical build_prior command first")
+    density = normalize_prior_source(
+        overrides.get("density_type", "joint_pattern_flow" if spline.is_file() else PRIOR_SOURCE_KDE)
+    )
+    args.update(prior_dir=str(root), density_type=density)
+    artifact_path = spline if density == "joint_pattern_flow" else kde
+    if not artifact_path.is_file():
+        raise FileNotFoundError(f"Prior {name!r} has no {density} artifact at {artifact_path}")
+    if density == "joint_pattern_flow":
+        from .joint_prior_flow import JointPriorFlow
+
+        flow = JointPriorFlow.load(spline)
+        artifact = {"metadata": {"build_provenance": flow.metadata["build_provenance"]}}
+    else:
+        artifact = load_sed_prior_kde(kde)
+    template = template_settings_from_artifact(artifact) or {}
+    template_param = template.get("template_param")
+    if template_param is not None:
+        args.setdefault("template_param", template_param)
+    if not args.get("template_param"):
+        raise ValueError(f"No template bank recorded for {artifact_path}")
+    provenance = artifact.get("metadata", {}).get("build_provenance") or {}
+    flux_scale = provenance.get("coefficient_scale", {}).get("runtime_flux_unit_scale_cgs")
+    if flux_scale is not None:
+        args.setdefault("flux_unit_scale", flux_scale)
+    if args.get("flux_unit_scale") is None:
+        raise ValueError(f"No flux_unit_scale recorded for {artifact_path}; set it in {config.name}")
+    return args
 
 
 def snapshot_sed_prior(
@@ -170,9 +223,9 @@ def snapshot_sed_prior(
 ) -> dict[str, Any]:
     """Freeze the empirical prior into ``artifacts/empirical/``.
 
-    ILR builds copy ``sed_prior_kde_native.joblib`` and ``templates/`` from
+    ILR builds copy ``ilr_kde.joblib`` and ``templates/`` from
     ``prior_dir``. When
-    ``density_type == 'flow'`` also copies ``sed_prior_flow_*.pt`` from the same
+    ``density_type == 'flow'`` also copies ``ilr_flow_*.pt`` from the same
     directory. Resolves ``template_source`` / ``reduced_templates`` into
     ``prior_dir`` / ``template_param`` / ``parameters`` before copying.
     Joint-pattern builds copy their NF, KDE inputs, build provenance and bank.
@@ -195,7 +248,7 @@ def snapshot_sed_prior(
         joint_root = prior_root / "joint_prior"
         if not joint_root.is_dir():
             joint_root = prior_root
-        shutil.copy2(prior_root / "joint_prior_flow.pt", dest / "joint_prior_flow.pt")
+        shutil.copy2(prior_root / JOINT_SPLINE_PRIOR_FILENAME, dest / JOINT_SPLINE_PRIOR_FILENAME)
         for name in ["joint_kde_fit.npz", "build_provenance.json"]:
             shutil.copy2(joint_root / name, dest / name)
         shutil.copytree(
@@ -222,7 +275,7 @@ def snapshot_sed_prior(
         dirs_exist_ok=True,
     )
 
-    # NOTE: sed_prior_kde_gaussianized.joblib is intentionally NOT snapshotted.
+    # NOTE: ilr_kde_gaussianized.joblib is intentionally NOT snapshotted.
     # Runtime empirical entropy uses the trained native/gaussianized PriorFlows
     # (or the N(0,I) shortcut when density_type=kde); the offline gaussianized
     # KDE is diagnostic only.
@@ -494,7 +547,7 @@ class EmpiricalSedPrior:
     ) -> dict[str, Path]:
         """Load PriorFlows from ``flow_dir`` (default: beside the KDE) and rebuild the pool.
 
-        Requires ``sed_prior_flow_native.pt``. Attaches ``sed_prior_flow_gaussianized.pt``
+        Requires ``ilr_flow_native.pt``. Attaches ``ilr_flow_gaussianized.pt``
         when present (needed for ``transform_input=True`` entropy). Returns the paths
         that were loaded.
         """

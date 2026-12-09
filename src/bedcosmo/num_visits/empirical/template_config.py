@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 from typing import Any
 
@@ -78,20 +77,13 @@ def _prior_build_config(source: str) -> dict[str, Any] | None:
         config["template_param"] = template_path.name
     if not template_path.is_file():
         raise FileNotFoundError(f"Template parameter file is missing: {template_path}")
-    missing_components = [
-        rel for rel in read_template_param(template_path) if not (template_dir / rel).is_file()
-    ]
+    components = read_template_param(template_path)
+    missing_components = [rel for rel in components if not (template_dir / rel).is_file()]
     if missing_components:
         raise FileNotFoundError(
             f"Template components referenced by {template_path} are missing: {missing_components}"
         )
-    parameters = config.get("parameters")
-    if not isinstance(parameters, dict):
-        raise ValueError(f"{path} must define parameters")
-    n_templates = sum(bool(re.fullmatch(r"f\d+", name)) for name in parameters)
-    if n_templates < 2 or "log_c_scale" not in parameters or "z" not in parameters:
-        raise ValueError(f"{path} has an invalid empirical parameter set")
-    config["n_templates"] = n_templates + 1
+    config["n_templates"] = len(components)
     return config
 
 
@@ -106,7 +98,7 @@ def _source_config(source: str) -> dict[str, Any]:
         "template_param": config["template_param"],
         "template_norm_min": config["template_norm_min"],
         "template_norm_max": config["template_norm_max"],
-        "parameters": config["parameters"],
+        "parameters": config.get("parameters", {}),
     }
 
 

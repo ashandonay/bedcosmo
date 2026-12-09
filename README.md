@@ -196,9 +196,9 @@ CLI arguments override YAML defaults. Unprefixed args are assumed to be for trai
 ./submit.sh train num_tracers base --initial-lr 0.0001 --total-steps 300000
 ./submit.sh train num_tracers base --train-initial-lr 0.0001 --train-total-steps 300000
 
-# Select the optional EAZY6 ILR KDE before the config snapshot
-./submit.sh train num_visits empirical --prior-args-path prior_args_empirical.yaml \
-    --flow-type NSF --prior-template-source eazy6 --prior-density-type kde
+# Select a built prior under $SCRATCH/bedcosmo/num_visits/empirical_prior/
+./submit.sh train num_visits empirical --prior desi6
+./submit.sh train num_visits empirical --prior eazy6
 
 # Select a pool, or override the bounds in a grid YAML
 ./submit.sh train num_visits empirical \
@@ -422,6 +422,7 @@ Key CLI flags:
 |------|-------------|
 | `--design-args-path` | Design space config (e.g. `design_args_2d.yaml`) |
 | `--prior-args-path` | Prior config (e.g. `prior_args_uniform.yaml`). Defaults to the path in `train_args.yaml` |
+| `--prior` | NumVisits empirical build name (e.g. `desi8`, the default, or `eazy6`). The launcher snapshots the chosen build. |
 | `--use-experiment-prior` | Use the experiment's built-in prior instead of a YAML file |
 | `--param-pts` | Points per parameter axis (default 75) |
 | `--feature-pts` | Points per feature axis (default 35) |

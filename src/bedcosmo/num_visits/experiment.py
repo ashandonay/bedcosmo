@@ -34,6 +34,10 @@ from bedcosmo.custom_dist import EmpiricalPrior
 from bedcosmo.num_visits.empirical.fit_sed_prior_kde import (
     mode_central_params_from_artifact,
 )
+from bedcosmo.num_visits.empirical.paths import (
+    JOINT_SPLINE_PRIOR_FILENAME,
+    SED_PRIOR_KDE_NATIVE_FILENAME,
+)
 from bedcosmo.num_visits.empirical.provenance import resolve_template_settings
 from bedcosmo.num_visits.empirical.sed_prior import (
     PRIOR_SOURCE_FLOW,
@@ -581,7 +585,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
     @profile_method
     def init_prior(
         self,
-        parameters,
+        parameters=None,
         prior_flow_path=None,
         prior_dir=None,
         artifacts_dir=None,
@@ -636,7 +640,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             if resolved_density is None:
                 resolved_density = source if source is not None else prior_source
             return self._init_prior_empirical(
-                parameters,
+                parameters or {},
                 prior_root=prior_root,
                 prior_pool_size=int(prior_pool_size),
                 prior_pool_seed=int(prior_pool_seed),
@@ -649,6 +653,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             )
 
         model_parameters = list(model_cfg["parameters"])
+        if parameters is None:
+            raise ValueError("Analytic prior_args must define parameters")
         latex_labels = [self._strip_math_delimiters(lbl) for lbl in model_cfg["latex_labels"]]
         if len(model_parameters) != len(latex_labels):
             raise ValueError("models.yaml parameters and latex_labels length mismatch")
@@ -751,8 +757,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         density_type: str = "kde",
         latex_labels: list[str] | None = None,
     ) -> tuple[dict, list[str], list[str]]:
-        from bedcosmo.num_visits.empirical.paths import SED_PRIOR_KDE_NATIVE_FILENAME
-
         if flux_unit_scale is None:
             raise ValueError(
                 "Empirical prior_args must explicitly set flux_unit_scale "
@@ -778,7 +782,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             print(f"  density_type={density_type}; pool n={prior_pool_size}")
         if normalize_prior_source(density_type) == "joint_pattern_flow":
             self.sed_prior = EmpiricalSedPrior.from_joint_path(
-                prior_root / "joint_prior_flow.pt",
+                prior_root / JOINT_SPLINE_PRIOR_FILENAME,
                 pool_size=int(prior_pool_size),
                 pool_seed=int(prior_pool_seed),
                 device=self.device,
@@ -822,14 +826,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                 else:
                     latex_labels.append(name)
 
-        # ``parameters`` is the inner prior_args ``parameters:`` mapping.
-        missing = [n for n in model_parameters if n not in parameters]
-        if missing:
-            raise ValueError(
-                f"prior_args parameters missing entries for KDE features {missing}. "
-                f"Expected keys matching artifact feature_names {model_parameters}."
-            )
-
         if normalize_prior_source(density_type) == PRIOR_SOURCE_FLOW:
             loaded = self.sed_prior.enable_flow_prior(
                 prior_pool_size,
@@ -861,6 +857,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
         name_to_idx = {n: i for i, n in enumerate(self.prior_feature_names)}
         prior = {}
+        plot_parameters = {}
         for name in model_parameters:
             if name not in name_to_idx:
                 raise ValueError(
@@ -872,6 +869,16 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             span = max(high - low, 1e-12)
             pad = max(1e-6, 0.02 * span)
             prior[name] = EmpiricalPrior(low - pad, high + pad, device=self.device)
+            plot = parameters.get(name, {}).get("plot", {})
+            plot_parameters[name] = {
+                "distribution": {"type": "empirical"},
+                "plot": {
+                    "lower": low if high > low else low - pad,
+                    "upper": high if high > low else high + pad,
+                    **plot,
+                },
+            }
+        self.prior_args["parameters"] = plot_parameters
 
         if self.global_rank == 0 and self.verbose:
             print(

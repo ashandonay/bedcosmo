@@ -832,7 +832,7 @@ class LikelihoodDataset(Dataset):
                     if not sed_prior.has_gaussianized_flow():
                         raise RuntimeError(
                             "transform_input=True with prior_source=flow requires a "
-                            "gaussianized prior flow (sed_prior_flow_gaussianized.pt). "
+                            "gaussianized prior flow (ilr_flow_gaussianized.pt). "
                             "Train it with `python -m "
                             "bedcosmo.num_visits.empirical.train_sed_prior_flow --space both`."
                         )
