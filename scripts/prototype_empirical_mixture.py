@@ -110,7 +110,7 @@ def run(prior_dir, output_dir, *, n_samples=10000, seed=7, bandwidth=0.03, zero_
         raise ValueError("output_dir must be outside the source prior build")
     if n_samples < 1:
         raise ValueError("n_samples must be positive")
-    artifact_path = prior_dir / "sed_prior_kde_native.joblib"
+    artifact_path = prior_dir / "ilr_kde.joblib"
     csv_path = prior_dir / "desi_eazy_empirical_weights.csv"
     artifact = load_sed_prior_kde(artifact_path)
     metadata = artifact["metadata"]

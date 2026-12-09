@@ -11,7 +11,7 @@ Draws KDE prior samples, applies ``params_to_unconstrained``, and writes:
 Example:
 
   python -m bedcosmo.num_visits.empirical.diagnose_transform_input \\
-    --kde-path ~/scratch/bedcosmo/desi_eazy_empirical_prior_nnls/sed_prior_kde_native.joblib \\
+    --kde-path ~/scratch/bedcosmo/desi_eazy_empirical_prior_nnls/ilr_kde.joblib \\
     --outdir ~/scratch/bedcosmo/desi_eazy_empirical_prior_nnls/transform_diagnostic \\
     --n-samples 8000 --cdf-samples 200000
 """
@@ -133,7 +133,7 @@ def main() -> None:
         "--kde-path",
         type=Path,
         default=Path.home()
-        / "scratch/bedcosmo/num_visits/empirical_prior/eazy12/sed_prior_kde_native.joblib",
+        / "scratch/bedcosmo/num_visits/empirical_prior/eazy12/ilr_kde.joblib",
     )
     parser.add_argument(
         "--prior-args",

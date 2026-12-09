@@ -220,6 +220,7 @@ def build_source(
                 "seed": int(seed),
             },
             "quality": {"max_chi2_dof": max_chi2_dof},
+            "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
             "inputs": {
                 "desi_dir": desi_dir,
                 "candidate_manifest": candidate_manifest_path,

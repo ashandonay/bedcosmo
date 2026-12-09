@@ -61,6 +61,7 @@ from .fit_sed_prior_kde import (
     sample_sed_prior,
 )
 from .paths import (
+    SED_PRIOR_KDE_NATIVE_FILENAME,
     ZWARN_UNSTABLE_BIT,
     add_desi_dir_argument,
     get_prior_build_dir,
@@ -71,7 +72,6 @@ from .simplex import clr_to_weights, prior_clr_feature_names
 
 DEFAULT_INACTIVE_WEIGHT_THRESHOLD = 1e-4
 DEFAULT_PRIOR_DIR = get_prior_build_dir()
-PRIOR_KDE_FILENAME = "sed_prior_kde_native.joblib"
 PRIOR_WEIGHTS_FILENAME = "desi_eazy_empirical_weights.csv"
 DIAGNOSTICS_DIRNAME = "diagnostics"
 
@@ -92,7 +92,7 @@ def add_prior_build_args(parser: argparse.ArgumentParser) -> None:
         default=None,
         help=(
             "Prior build directory containing "
-            f"{PRIOR_KDE_FILENAME} and {PRIOR_WEIGHTS_FILENAME} "
+            f"{SED_PRIOR_KDE_NATIVE_FILENAME} and {PRIOR_WEIGHTS_FILENAME} "
             f"(default: {DEFAULT_PRIOR_DIR})."
         ),
     )
@@ -114,7 +114,7 @@ def resolve_prior_build(
     weights_csv: Path | None = None,
 ) -> PriorBuild:
     root = Path(prior_dir or DEFAULT_PRIOR_DIR).expanduser().resolve()
-    kde = Path(kde_path).expanduser().resolve() if kde_path else root / PRIOR_KDE_FILENAME
+    kde = Path(kde_path).expanduser().resolve() if kde_path else root / SED_PRIOR_KDE_NATIVE_FILENAME
     weights = (
         Path(weights_csv).expanduser().resolve()
         if weights_csv
@@ -1173,7 +1173,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kde-path",
         type=Path,
         default=None,
-        help="Override KDE path (default: <prior-dir>/sed_prior_kde_native.joblib).",
+        help="Override KDE path (default: <prior-dir>/ilr_kde.joblib).",
     )
     p_clr.add_argument(
         "--sample",
@@ -1245,7 +1245,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kde-path",
         type=Path,
         default=None,
-        help="Override KDE path (default: <prior-dir>/sed_prior_kde_native.joblib).",
+        help="Override KDE path (default: <prior-dir>/ilr_kde.joblib).",
     )
     p_sed.add_argument("--n-samples", type=int, default=12)
     p_sed.add_argument("--seed", type=int, default=7)
@@ -1273,7 +1273,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kde-path",
         type=Path,
         default=None,
-        help="Override KDE path (default: <prior-dir>/sed_prior_kde_native.joblib).",
+        help="Override KDE path (default: <prior-dir>/ilr_kde.joblib).",
     )
     p_mag.add_argument("--n-samples", type=int, default=5000)
     p_mag.add_argument("--seed", type=int, default=7)

@@ -79,7 +79,7 @@ def test_audit_reads_frozen_kde_instead_of_assuming_default(tmp_path):
             "parameterization": "ilr",
             "training_x": np.ones((12, 9)),
         },
-        empirical / "sed_prior_kde_native.joblib",
+        empirical / "ilr_kde.joblib",
     )
     result = audit_run_snapshots(tmp_path)
     assert len(result) == 1
@@ -125,7 +125,7 @@ def test_comparison_runs_without_tracking_data_and_reports_runtime(tmp_path, mon
         features,
         metadata={"n_templates": 8, "z_min": None, "max_chi2_dof": 1.5},
     )
-    joblib.dump(artifact, source / "sed_prior_kde_native.joblib")
+    joblib.dump(artifact, source / "ilr_kde.joblib")
     (source / "build_provenance.json").write_text("{}")
     monkeypatch.setattr(comparison, "BANDWIDTHS", [0.05])
     monkeypatch.setattr(comparison, "METRIC_SEEDS", [304])

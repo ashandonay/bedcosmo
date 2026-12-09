@@ -81,7 +81,7 @@ def test_refit_gaussianizer_uses_every_draw_and_keeps_the_kde(tmp_path):
         "kde_parameters": {"seed": 7, "gaussianizer_fit_samples": 1000},
     }
     old = fit_empirical_gaussianizer(training, names)
-    path = tmp_path / "sed_prior_kde_native.joblib"
+    path = tmp_path / "ilr_kde.joblib"
     save_sed_prior_kde(
         path,
         pack_kde_artifact(kde, scaler, names, training, metadata=metadata, gaussianizer=old),

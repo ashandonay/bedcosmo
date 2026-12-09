@@ -582,7 +582,7 @@ def compare_filter_response_holdouts(
             level: float(np.interp(level if band == "u" else 1 - level, cdf, obs))
             for level in levels
         }
-    kde = load_sed_prior_kde(prior_dir / "sed_prior_kde_native.joblib")
+    kde = load_sed_prior_kde(prior_dir / "ilr_kde.joblib")
     features = sample_sed_prior(kde, n_draws, seed=seed)
     fractions, log_scale, redshift = split_feature_matrix(
         features, len(basis), parameterization=kde["parameterization"]
@@ -776,7 +776,7 @@ def compare_filter_response_holdouts(
         "prior_dir": str(prior_dir.resolve()),
         "basis_sha256": hashlib.sha256((prior_dir / "desi_basis.npz").read_bytes()).hexdigest(),
         "kde_sha256": hashlib.sha256(
-            (prior_dir / "sed_prior_kde_native.joblib").read_bytes()
+            (prior_dir / "ilr_kde.joblib").read_bytes()
         ).hexdigest(),
         "seed": seed,
         "candidate_draws": n_draws,

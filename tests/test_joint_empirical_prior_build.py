@@ -95,19 +95,19 @@ def test_complete_joint_build_from_fitted_population(tmp_path, direct_steps, col
                 == 4
             )
         assert fitted["bandwidth"] == 0.1
-    loaded = JointPriorFlow.load(out / "joint_prior_flow.pt")
+    loaded = JointPriorFlow.load(out / "joint_spline_prior.pt")
     assert loaded.metadata["build_provenance"]["status"] == "complete"
     if direct_steps:
         assert not loaded.metadata["atomic"][loaded.lookup[(False, True, False)]]
         assert np.isfinite(loaded.log_prob(rows[-2:])).all()
     if colocated:
-        assert (source / "joint_prior_flow.pt").read_bytes() == (
-            out / "joint_prior_flow.pt"
+        assert (source / "joint_spline_prior.pt").read_bytes() == (
+            out / "joint_spline_prior.pt"
         ).read_bytes()
     else:
-        assert not (source / "joint_prior_flow.pt").exists()
+        assert not (source / "joint_spline_prior.pt").exists()
     assert np.isfinite(loaded.log_prob(loaded.sample(100, seed=6))).all()
-    runtime = EmpiricalSedPrior.from_joint_path(out / "joint_prior_flow.pt", pool_size=256)
+    runtime = EmpiricalSedPrior.from_joint_path(out / "joint_spline_prior.pt", pool_size=256)
     assert runtime.sample_batch(12).shape == (12, 5)
     for name in [
         "build.log",

@@ -19,8 +19,9 @@ DEFAULT_EMPIRICAL_PRIOR_VARIANT = "eazy12"
 # variant in the build name lets existing --build-name callers work with the
 # grouped on-disk layout without special-casing path construction.
 DEFAULT_EMPIRICAL_PRIOR_DIR = f"{EMPIRICAL_PRIOR_ROOT_DIR}/{DEFAULT_EMPIRICAL_PRIOR_VARIANT}"
-SED_PRIOR_KDE_NATIVE_FILENAME = "sed_prior_kde_native.joblib"
-SED_PRIOR_KDE_GAUSSIANIZED_FILENAME = "sed_prior_kde_gaussianized.joblib"
+SED_PRIOR_KDE_NATIVE_FILENAME = "ilr_kde.joblib"
+SED_PRIOR_KDE_GAUSSIANIZED_FILENAME = "ilr_kde_gaussianized.joblib"
+JOINT_SPLINE_PRIOR_FILENAME = "joint_spline_prior.pt"
 BUILD_PROVENANCE_FILENAME = "build_provenance.json"
 FIT_PROVENANCE_FILENAME = "fit_provenance.json"
 ZWARN_UNSTABLE_BIT = 2048

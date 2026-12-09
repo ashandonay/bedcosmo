@@ -2,6 +2,7 @@ import os
 import sys
 import time
 from datetime import timedelta
+from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -970,6 +971,11 @@ class Trainer:
             self.previous_cumulative_runtime = 0.0  # seconds
 
             if self.global_rank == 0:
+                if self.run_args.get("flow_type") == "auto":
+                    artifacts_dir = Path(self.run_obj.info.artifact_uri.removeprefix("file://"))
+                    prior_args = yaml.safe_load((artifacts_dir / "prior_args.yaml").read_text())
+                    density = prior_args.get("density_type", "kde")
+                    self.run_args["flow_type"] = "MaskNSF" if density == "joint_pattern_flow" else "NSF"
                 
                 # Log parameters
                 for key, value in self.run_args.items():
@@ -1176,7 +1182,23 @@ class Trainer:
             # Save prior_args.yaml - either from prior_flow or from file path
             prior_artifact_path = f"{artifacts_dir}/prior_args.yaml"
 
-            if hasattr(self, 'prior_args_from_flow') and self.prior_args_from_flow is not None:
+            if self.run_args.get("prior") is not None:
+                if (self.cosmo_exp, self.run_args["cosmo_model"]) != ("num_visits", "empirical"):
+                    raise ValueError("--prior is for num_visits empirical runs")
+                if self.prior_args_path or self.run_args.get("prior_flow_path"):
+                    raise ValueError("Use --prior by itself or select a prior with an explicit path")
+                from bedcosmo.num_visits.empirical.sed_prior import (
+                    named_empirical_prior_args,
+                    snapshot_sed_prior,
+                )
+
+                prior_args = named_empirical_prior_args(
+                    self.run_args["prior"], self.run_args.get("prior_cli_overrides")
+                )
+                prior_args = snapshot_sed_prior(prior_args, artifacts_dir)
+                Path(prior_artifact_path).write_text(yaml.safe_dump(prior_args, sort_keys=False))
+                mlflow.log_artifact(prior_artifact_path)
+            elif hasattr(self, 'prior_args_from_flow') and self.prior_args_from_flow is not None:
                 # Write prior_args loaded from prior_flow_path
                 with open(prior_artifact_path, 'w') as f:
                     yaml.dump(self.prior_args_from_flow, f, default_flow_style=False, sort_keys=False)

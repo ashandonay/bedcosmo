@@ -15,8 +15,6 @@ from .paths import (
     get_desi_training_data_dir,
     get_prior_build_dir,
 )
-from .template_config import default_empirical_parameters
-from .templates import read_template_param
 
 
 def main() -> None:
@@ -273,20 +271,8 @@ def main() -> None:
         if args.bandwidth is not None:
             command.extend(("--bandwidth", str(args.bandwidth)))
     subprocess.run(command, check=True)
-    if args.method == "spline" and (source / "joint_prior_flow.pt").is_file():
-        config = yaml.safe_load((source / "prior_args.yaml").read_text())
-        config["density_type"] = "joint_pattern_flow"
-        config["parameters"] = {
-            f"a{i + 1}": {
-                "distribution": {"type": "empirical"},
-                "plot": {"lower": 0.0, "upper": 1.0},
-            }
-            for i in range(source_metadata["template"]["rank"])
-        } | {name: config["parameters"][name] for name in ("log_c_scale", "z")}
-        (source / "prior_args_spline.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
-    elif args.source == "eazy" and (source / SED_PRIOR_KDE_NATIVE_FILENAME).is_file():
+    if args.source == "eazy" and (source / SED_PRIOR_KDE_NATIVE_FILENAME).is_file():
         template_param = source_metadata["template"]["template_param"]
-        rank = len(read_template_param(source / "templates" / template_param))
         normalization = source_metadata["template"]["normalization"]
         config = {
             "density_type": "kde",
@@ -297,7 +283,6 @@ def main() -> None:
             "flux_unit_scale": 1.0e-17,
             "prior_pool_size": 65536,
             "prior_pool_seed": 7,
-            "parameters": default_empirical_parameters(rank),
             "constraints": {},
         }
         (source / "prior_args.yaml").write_text(yaml.safe_dump(config, sort_keys=False))

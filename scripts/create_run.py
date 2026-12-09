@@ -18,8 +18,8 @@ Snapshotted artifacts:
   - ref_cov.npy       (scaling mode only; the reference covariance, from --ref-cov or the dataset default)
   - emulators/<tracer_bin>.pt  (bao, when --likelihood-mode == emulator)
   - emulators/{mean,covar}/<tracer_bin>.pt  (shapefit, always emulator mode)
-  - empirical/sed_prior_kde_native.joblib  (num_visits empirical; loaded from artifacts/empirical/)
-  - empirical/sed_prior_flow_*.pt   (num_visits empirical, density_type=flow; beside the KDE)
+  - empirical/ilr_kde.joblib  (num_visits empirical; loaded from artifacts/empirical/)
+  - empirical/ilr_flow_*.pt   (num_visits empirical, density_type=flow; beside the KDE)
 
 restart (``--restart-id``) also pre-creates its new run, so the job's log location is known at
 submission, but snapshots nothing: bedcosmo.train copies the config from the source run at job
@@ -69,6 +69,7 @@ def _parse_args():
     # config | fourier). Snapshotting happens here, so this must be threaded through
     # or submission aborts -- which is how the omission surfaced.
     parser.add_argument("--emulator-space", type=str, default=None)
+    parser.add_argument("--prior", help="Name of a built NumVisits empirical prior")
     parser.add_argument("--prior-args-path", type=str, default=None)
     parser.add_argument("--design-args-path", type=str, default=None)
     parser.add_argument(
@@ -96,6 +97,17 @@ def _resolve_config_path(cosmo_exp, path):
 
 def _snapshot_prior_args(args, storage_path, artifacts_dir):
     dest = os.path.join(artifacts_dir, "prior_args.yaml")
+    if args.prior is not None:
+        if (args.cosmo_exp, args.cosmo_model) != ("num_visits", "empirical"):
+            raise ValueError("--prior is for num_visits empirical runs")
+        if args.prior_args_path or args.prior_flow_path:
+            raise ValueError("Use --prior by itself or select a prior with an explicit path")
+        from bedcosmo.num_visits.empirical.sed_prior import named_empirical_prior_args
+
+        prior_args = named_empirical_prior_args(args.prior, args.prior_cli_overrides)
+        with open(dest, "w") as f:
+            yaml.safe_dump(prior_args, f, sort_keys=False)
+        return
     if args.prior_flow_path:
         # prior_args come from the prior-flow run's artifacts (mirrors train.py:852-863).
         run_id, exp_id, _ = extract_run_info_from_checkpoint_path(args.prior_flow_path)
@@ -237,8 +249,6 @@ def _snapshot_sed_prior(args, artifacts_dir):
 
     with open(prior_path) as f:
         prior_args = yaml.safe_load(f) or {}
-    # Overrides already applied in _snapshot_prior_args; re-apply is idempotent.
-    prior_args = apply_prior_cli_overrides(prior_args, getattr(args, "prior_cli_overrides", None))
     prior_args = snapshot_sed_prior(prior_args, artifacts_dir, cosmo_exp=args.cosmo_exp)
     with open(prior_path, "w") as f:
         yaml.dump(prior_args, f, default_flow_style=False, sort_keys=False)
@@ -254,6 +264,8 @@ def _snapshot_sed_prior(args, artifacts_dir):
 
 def main():
     args = _parse_args()
+    if args.restart_id and args.prior:
+        raise ValueError("A restarted run uses the prior frozen in the original run")
     mlflow_exp = args.mlflow_exp or args.cosmo_model
 
     storage_path = os.environ["SCRATCH"] + f"/bedcosmo/{args.cosmo_exp}"

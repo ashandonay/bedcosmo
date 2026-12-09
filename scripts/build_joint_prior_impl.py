@@ -25,6 +25,7 @@ from validate_joint_empirical_prior_flow import validate
 from bedcosmo.num_visits.empirical.eazy.fit_eazy_weights_to_desi import save_triangle_plot
 from bedcosmo.num_visits.empirical.fit_sed_prior_kde import load_prior_training_table
 from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow, train
+from bedcosmo.num_visits.empirical.paths import JOINT_SPLINE_PRIOR_FILENAME
 from bedcosmo.num_visits.empirical.templates import load_two_column_template, read_template_param
 
 
@@ -57,6 +58,7 @@ def build(
 ):
     """Reuse the measured spectral fits; rebuild every statistical prior stage."""
     prior_dir, out = Path(prior_dir).resolve(), Path(output_dir).resolve()
+    checkpoint_path = out / JOINT_SPLINE_PRIOR_FILENAME
     colocated = out == prior_dir / "joint_prior"
     if out == prior_dir or (prior_dir in out.parents and not colocated):
         raise ValueError("Output must be outside the source build or its joint_prior directory")
@@ -237,10 +239,10 @@ def build(
         model.metadata.update(
             {"feature_names": names, "source_sha256": source_hashes, "build_provenance": provenance}
         )
-        model.save(out / "joint_prior_flow.pt")
+        model.save(checkpoint_path)
         (out / "training.json").write_text(json.dumps(model.metadata["training_groups"], indent=2))
         report = validate(
-            out / "joint_prior_flow.pt",
+            checkpoint_path,
             out / "validation",
             n_samples=validation_samples,
             seed=seed + 1000,
@@ -340,7 +342,7 @@ def build(
         fig.savefig(out / "lsst_colors.png", dpi=170)
         plt.close(fig)
         # Exercise the completed artifact from its final location.
-        reloaded = JointPriorFlow.load(out / "joint_prior_flow.pt")
+        reloaded = JointPriorFlow.load(checkpoint_path)
         check = reloaded.sample(1000, seed=seed + 2000)
         if not np.isfinite(reloaded.log_prob(check)).all():
             raise ValueError("Saved prior failed its sampling/scoring check")
@@ -356,7 +358,7 @@ def build(
             "# Joint-pattern empirical prior\n\n"
             "This build reuses the source DESI coefficient fits and extrapolated template bank, "
             "then rebuilds the joint KDE, conditional NF, Gaussianization and diagnostics.\n\n"
-            "Load `joint_prior_flow.pt` with `JointPriorFlow.load` from "
+            f"Load `{JOINT_SPLINE_PRIOR_FILENAME}` with `JointPriorFlow.load` from "
             "`bedcosmo.num_visits.empirical.joint_prior_flow`. Reconstruct the joint KDE from "
             "`joint_kde_fit.npz` using `JointPatternMixture(training_rows, bandwidth=bandwidth)`.\n\n"
             "`build_provenance.json` records this build; `source_build_provenance.json` "
@@ -376,19 +378,19 @@ def build(
             str(p.relative_to(out)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(out.rglob("*"))
             if p.is_file()
-            and p.name not in ["build.log", "build_provenance.json", "joint_prior_flow.pt"]
+            and p.name not in ["build.log", "build_provenance.json", JOINT_SPLINE_PRIOR_FILENAME]
         }
         provenance_path.write_text(json.dumps(provenance, indent=2))
         # Embed final provenance as well as keeping the human-readable sidecar.
         model.metadata["build_provenance"] = provenance
-        model.save(out / "joint_prior_flow.pt")
+        model.save(checkpoint_path)
         # The flow embeds provenance; its own hash belongs only in the sidecar.
-        provenance["outputs"]["joint_prior_flow.pt"] = hashlib.sha256(
-            (out / "joint_prior_flow.pt").read_bytes()
+        provenance["outputs"][JOINT_SPLINE_PRIOR_FILENAME] = hashlib.sha256(
+            checkpoint_path.read_bytes()
         ).hexdigest()
         provenance_path.write_text(json.dumps(provenance, indent=2))
         if colocated:
-            shutil.copy2(out / "joint_prior_flow.pt", prior_dir / "joint_prior_flow.pt")
+            shutil.copy2(checkpoint_path, prior_dir / JOINT_SPLINE_PRIOR_FILENAME)
         print(f"Completed self-contained joint prior build: {out}")
     return provenance
 

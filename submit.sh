@@ -63,6 +63,7 @@ if [ $# -eq 0 ]; then
     echo "  --no-eval           - Disable auto-eval (on by default, off for --debug)"
     echo "  --eval-<arg> <val>  - Pass args to auto-eval (e.g. --eval-grid --eval-param-pts 2000)"
     echo "  --eval-time <HH:MM> - SLURM time limit for auto-eval job (default: 00:30)"
+    echo "  --prior <name>      - Select a built NumVisits empirical prior, e.g. desi8 or eazy6"
     echo "  --prior-<field> <v> - Override a prior_args.yaml field (e.g. --prior-template-source eazy6,"
     echo "                        --prior-reduced-templates t7,t10, --prior-density-type flow)."
     echo "                        Reserved: --prior-args-path, --prior-flow-path (top-level train flags)."
@@ -720,6 +721,9 @@ except Exception as e:
 
         # An explicit design YAML takes precedence over the bundled pool default.
         if [[ "$key" == "design-input-path" && -v CLI_ARGS["design-args-path"] ]]; then
+            continue
+        fi
+        if [[ "$key" == "prior" ]] && [[ -v CLI_ARGS["prior-args-path"] || -v CLI_ARGS["prior-flow-path"] ]]; then
             continue
         fi
 

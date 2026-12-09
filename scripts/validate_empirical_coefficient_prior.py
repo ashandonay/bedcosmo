@@ -111,7 +111,7 @@ def audit_run_snapshots(root):
     from zoneinfo import ZoneInfo
 
     evidence = []
-    for path in Path(root).glob("*/*/artifacts/empirical/sed_prior_kde_native.joblib"):
+    for path in Path(root).glob("*/*/artifacts/empirical/ilr_kde.joblib"):
         run = path.parents[2]
         prior_path = run / "artifacts/prior_args.yaml"
         if not prior_path.exists():
@@ -143,7 +143,7 @@ def audit_run_snapshots(root):
                 "kde_snapshot": str(path),
                 "kde_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "runtime_evidence": lines[:8],
-                "frozen_flow_paths": [str(p) for p in path.parent.glob("sed_prior_flow_*.pt")],
+                "frozen_flow_paths": [str(p) for p in path.parent.glob("ilr_flow_*.pt")],
             }
         )
     return sorted(evidence, key=lambda x: x["start_time_ms"], reverse=True)
@@ -169,7 +169,7 @@ def run(prior_dir, output_dir, mlruns_dir=None, *, n_samples=4000):
     if mlruns_dir is not None:
         evidence = audit_run_snapshots(mlruns_dir)
         (output_dir / "production_audit.json").write_text(json.dumps(evidence, indent=2))
-    artifact_path = prior_dir / "sed_prior_kde_native.joblib"
+    artifact_path = prior_dir / "ilr_kde.joblib"
     artifact = load_sed_prior_kde(artifact_path)
     metadata = artifact["metadata"]
     csv_path = prior_dir / "desi_eazy_empirical_weights.csv"

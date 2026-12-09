@@ -154,7 +154,7 @@ def test_enable_flow_prior_loads_native_and_gaussianized(tmp_path):
 
     prior = _prior_with_pool()
     # Fake a KDE path so enable_flow_prior can default flow_dir to its parent.
-    prior.path = str(flow_dir / "sed_prior_kde_native.joblib")
+    prior.path = str(flow_dir / "ilr_kde.joblib")
     loaded = prior.enable_flow_prior(250, seed=4)
     assert SPACE_NATIVE in loaded
     assert SPACE_GAUSSIANIZED in loaded
@@ -219,7 +219,7 @@ def test_snapshot_copies_flows_into_artifacts(tmp_path):
 
     src_dir = tmp_path / "empirical_prior"
     src_dir.mkdir()
-    (src_dir / "sed_prior_kde_native.joblib").write_bytes(b"kde")  # snapshot only copies bytes
+    (src_dir / "ilr_kde.joblib").write_bytes(b"kde")  # snapshot only copies bytes
     templates = src_dir / "templates"
     templates.mkdir()
     (templates / "test.param").write_text("1 component.dat 1.0\n")
@@ -249,7 +249,7 @@ def test_snapshot_flow_missing_native_raises(tmp_path):
 
     src_dir = tmp_path / "empirical_prior"
     src_dir.mkdir()
-    (src_dir / "sed_prior_kde_native.joblib").write_bytes(b"kde")  # KDE present, flow absent
+    (src_dir / "ilr_kde.joblib").write_bytes(b"kde")  # KDE present, flow absent
     templates = src_dir / "templates"
     templates.mkdir()
     (templates / "test.param").write_text("1 component.dat 1.0\n")

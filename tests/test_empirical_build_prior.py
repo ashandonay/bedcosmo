@@ -60,7 +60,7 @@ def test_method_dispatches_to_matching_artifact(source, monkeypatch, method):
     assert command[command.index("--seed") + 1] == "19"
     if method == "kde":
         assert "bedcosmo.num_visits.empirical.fit_sed_prior_kde" in command
-        assert str(source / "sed_prior_kde_native.joblib") in command
+        assert str(source / "ilr_kde.joblib") in command
     else:
         assert command[1].endswith("/scripts/build_joint_prior_impl.py")
         assert command[command.index("--output-dir") + 1] == str(source / "joint_prior")
@@ -270,7 +270,7 @@ def test_eazy_kde_writes_bed_runtime_config(source, monkeypatch):
     bank = source / "templates"
     bank.mkdir()
     (bank / "eazy2.param").write_text("1 component_01.dat 1.0\n2 component_02.dat 1.0\n")
-    (source / "sed_prior_kde_native.joblib").touch()
+    (source / "ilr_kde.joblib").touch()
     monkeypatch.setattr(build_prior.subprocess, "run", lambda command, **kwargs: None)
     monkeypatch.setattr(
         sys,
@@ -281,10 +281,11 @@ def test_eazy_kde_writes_bed_runtime_config(source, monkeypatch):
     config = yaml.safe_load((source / "prior_args.yaml").read_text())
     assert config["density_type"] == "kde"
     assert config["prior_dir"] == str(source)
-    assert set(config["parameters"]) == {"f1", "log_c_scale", "z"}
+    assert config["template_param"] == "eazy2.param"
+    assert config["flux_unit_scale"] == 1e-17
 
 
-def test_desi_spline_writes_physical_runtime_config(source, monkeypatch):
+def test_desi_spline_preserves_source_config(source, monkeypatch):
     (source / "build_provenance.json").write_text(
         json.dumps({"kind": "direct_desi_empirical_sed_prior_build", "template": {"rank": 2}})
     )
@@ -301,7 +302,8 @@ def test_desi_spline_writes_physical_runtime_config(source, monkeypatch):
             }
         )
     )
-    (source / "joint_prior_flow.pt").touch()
+    source_config = (source / "prior_args.yaml").read_bytes()
+    (source / "joint_spline_prior.pt").touch()
     monkeypatch.setattr(build_prior.subprocess, "run", lambda command, **kwargs: None)
     monkeypatch.setattr(
         sys,
@@ -309,9 +311,7 @@ def test_desi_spline_writes_physical_runtime_config(source, monkeypatch):
         ["build_prior", "--source", "desi", "--method", "spline", "--prior-dir", str(source)],
     )
     build_prior.main()
-    config = yaml.safe_load((source / "prior_args_spline.yaml").read_text())
-    assert config["density_type"] == "joint_pattern_flow"
-    assert set(config["parameters"]) == {"a1", "a2", "log_c_scale", "z"}
+    assert (source / "prior_args.yaml").read_bytes() == source_config
 
 
 @pytest.mark.parametrize("source_kind", ["desi", "eazy"])
@@ -371,3 +371,61 @@ def test_custom_output_paths_reach_source_stages(tmp_path, monkeypatch, source_k
         assert matrix_command[matrix_command.index("--desi-dir") + 1] == str(desi_dir)
     else:
         assert source_command[source_command.index("--desi-dir") + 1] == str(desi_dir)
+
+
+def test_named_kde_build_reads_features_and_bounds_from_artifact(tmp_path, monkeypatch):
+    import numpy as np
+
+    from bedcosmo.num_visits import NumVisits
+    from bedcosmo.num_visits.empirical.fit_sed_prior_kde import (
+        fit_sed_prior_kde,
+        pack_kde_artifact,
+        save_sed_prior_kde,
+    )
+    from bedcosmo.num_visits.empirical.sed_prior import (
+        named_empirical_prior_args,
+        snapshot_sed_prior,
+    )
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    root = tmp_path / "bedcosmo/num_visits/empirical_prior/eazy2"
+    bank = root / "templates"
+    bank.mkdir(parents=True)
+    (bank / "eazy.param").write_text("1 c1.dat 1.0\n2 c2.dat 1.0\n")
+    for i in (1, 2):
+        np.savetxt(bank / f"c{i}.dat", [[900.0, 1.0], [15000.0, 1.0]])
+    names = ["f1", "log_c_scale", "z"]
+    rows = np.random.default_rng(17).uniform([-2.0, 0.0, 0.1], [2.0, 5.0, 1.0], (200, 3))
+    kde, scaler = fit_sed_prior_kde(rows)
+    artifact = pack_kde_artifact(
+        kde,
+        scaler,
+        names,
+        rows,
+        metadata={
+            "build_provenance": {
+                "template": {"template_param": "eazy.param"},
+                "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
+            },
+        },
+    )
+    save_sed_prior_kde(root / "ilr_kde.joblib", artifact)
+    (root / "prior_args.yaml").write_text(
+        yaml.safe_dump({"parameters": {"z": {"plot": {"upper": 1.25}}}})
+    )
+    args = named_empirical_prior_args("eazy2", {"prior_pool_size": 128})
+    assert args["density_type"] == "kde"
+    artifacts_dir = tmp_path / "run/artifacts"
+    snapshot_sed_prior(args, artifacts_dir)
+    experiment = NumVisits(
+        prior_args=args,
+        artifacts_dir=artifacts_dir,
+        design_args={"input_type": "nominal"},
+        cosmo_model="empirical",
+        device="cpu",
+    )
+    assert experiment.cosmo_params == names
+    assert experiment.prior_args["parameters"]["z"]["plot"] == {
+        "lower": rows[:, -1].min(),
+        "upper": 1.25,
+    }

@@ -206,7 +206,7 @@ python -m bedcosmo.num_visits.empirical.build_prior \
   --no-z-filter --max-chi2-dof 1.5
 
 python -m bedcosmo.num_visits.empirical.train_sed_prior_flow \
-  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/sed_prior_kde_native.joblib" \
+  --kde-path "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8/ilr_kde.joblib" \
   --out-dir "$SCRATCH/bedcosmo/num_visits/empirical_prior/desi8" \
   --space both
 ```

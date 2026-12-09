@@ -28,7 +28,7 @@ $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12/
 │   ├── eazy12.param
 │   └── component_01.dat ... component_12.dat
 ├── desi_eazy_empirical_weights.csv
-└── sed_prior_kde_native.joblib
+└── ilr_kde.joblib
 ```
 
 The upstream EAZY repository uses several nested template directories. The
@@ -75,8 +75,8 @@ $SCRATCH/bedcosmo/num_visits/empirical_prior/eazy12/
 ├── healpix/hp*/desi_eazy_empirical_weights.csv
 ├── desi_eazy_empirical_weights.csv
 ├── build_provenance.json
-├── sed_prior_kde_native.joblib
-├── sed_prior_kde_gaussianized.joblib
+├── ilr_kde.joblib
+├── ilr_kde_gaussianized.joblib
 └── build.log
 ```
 

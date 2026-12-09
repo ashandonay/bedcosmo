@@ -3,8 +3,8 @@
 #
 # Wraps `python -m bedcosmo.num_visits.empirical.train_sed_prior_flow`. NSF training
 # is CPU-heavy, so we grab a full node and let torch use all its cores rather
-# than thrash a thread-capped login node. Writes sed_prior_flow_native.pt and
-# sed_prior_flow_gaussianized.pt beside the KDE
+# than thrash a thread-capped login node. Writes ilr_flow_native.pt and
+# ilr_flow_gaussianized.pt beside the KDE
 # ($SCRATCH/.../empirical_prior/eazy12/).
 #
 # Usage (all args after the script name pass through to the Python module):

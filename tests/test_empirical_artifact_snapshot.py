@@ -62,6 +62,18 @@ def test_resolve_runtime_prior_root_falls_back_to_prior_dir(tmp_path: Path) -> N
     assert root == prior_dir.resolve()
 
 
+def test_incomplete_run_snapshot_does_not_use_the_current_build(tmp_path: Path) -> None:
+    snapshot = tmp_path / "artifacts" / "empirical"
+    snapshot.mkdir(parents=True)
+    prior_dir = tmp_path / "build"
+    prior_dir.mkdir()
+    (prior_dir / "ilr_kde.joblib").write_bytes(b"current-built-kde")
+
+    root = resolve_runtime_prior_root(artifacts_dir=snapshot.parent, prior_dir=prior_dir)
+
+    assert root == snapshot
+
+
 def test_snapshot_sed_prior_copies_from_prior_dir(tmp_path: Path) -> None:
     prior_dir = tmp_path / "build"
     src = prior_dir / SED_PRIOR_KDE_NATIVE_FILENAME
