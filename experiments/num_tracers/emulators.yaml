@@ -137,9 +137,9 @@ shapefit:
         ELG2: mean/v3/ELG2.pt
         QSO: mean/v3/QSO.pt
       covar:
-        BGS: covar/v1/BGS.pt
-        LRG1: covar/v1/LRG1.pt
-        LRG2: covar/v1/LRG2.pt
-        LRG3: covar/v1/LRG3.pt
-        ELG2: covar/v1/ELG2.pt
-        QSO: covar/v1/QSO.pt
+        BGS: covar/v3/BGS.pt
+        LRG1: covar/v3/LRG1.pt
+        LRG2: covar/v3/LRG2.pt
+        LRG3: covar/v3/LRG3.pt
+        ELG2: covar/v3/ELG2.pt
+        QSO: covar/v3/QSO.pt
