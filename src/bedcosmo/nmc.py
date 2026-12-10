@@ -1,34 +1,66 @@
 """Nested Monte Carlo EIG for Gaussian likelihoods: the design pool's EIG without training a flow.
 
-For data y ~ N(mu(theta, d), C(theta, d)) the EIG of design d is
+Notation: N outer draws, M inner draws (Rainforth et al. 2018); the code says n_outer, n_inner.
+
+What is computed. For data y ~ N(mu(theta, d), C(theta, d)) the EIG of design d is
 
     EIG(d) = E_{theta_0 ~ p(theta), y ~ p(y | theta_0, d)} [ log p(y | theta_0, d) - log p(y | d) ],
 
-and p(y | d) is estimated from N inner prior draws, shared by every design so that differences
-between designs carry little Monte Carlo noise. Two estimators come from the same draws and
-bracket the true EIG in expectation (Foster et al. 2020, "A Unified Stochastic Gradient Approach
-to Designing Bayesian-Optimal Experiments"):
+where the evidence p(y | d) = E_theta[p(y | theta, d)] has no closed form, so it is itself a Monte
+Carlo average over M inner prior draws, nested inside the average over N outer draws (theta_0, y).
+Two estimators come from the same draws and bracket the true EIG in expectation (Foster et al.
+2020, "A Unified Stochastic Gradient Approach to Designing Bayesian-Optimal Experiments"):
 
-    NMC (upper):  p(y | d) ~ (1/N)     sum_{j=1..N} p(y | theta_j, d)
-    PCE (lower):  p(y | d) ~ (1/(N+1)) sum_{j=0..N} p(y | theta_j, d), including theta_0
+    NMC (upper):  p(y | d) ~ (1/M)     sum_{j=1..M} p(y | theta_j, d)
+    PCE (lower):  p(y | d) ~ (1/(M+1)) sum_{j=0..M} p(y | theta_j, d), including theta_0
 
-Their gap is the inner-sample error and closes as N grows; report both.
+NMC overshoots because the log of a noisy average is too low on average (Jensen); PCE is capped
+at log(M+1). Their gap is the inner-sample error and closes as M grows. The job reports both and
+their midpoint (``eigs_avg``), in bits.
 
-Choosing the sample sizes (Rainforth et al. 2018, "On Nesting Monte Carlo Estimators", with their
-letters: N outer, M inner draws). The pool-mean EIG has mean squared error ~ sigma^2 / N + bias^2,
-where sigma is the spread of the per-draw terms and the inner bias falls as b / M^alpha (alpha = 1
-when the inner sum is well behaved, less when rare prior draws dominate it). At a fixed budget
-T = N M the error is smallest when the outer standard error is sqrt(2 alpha) times the bias.
-``nmc_allocation`` estimates sigma and b from one run, using nested subsets of the inner sample,
-and reports that optimum at alpha = 1; ``choose_n_outer_n_inner`` runs it on a pilot to split a budget.
+How (``nmc_eig`` -> ``_nmc_bounds``):
 
-The likelihood states what it depends on through its output shapes. Called with parameters
-batched (n, 1) and designs (1, D), a covariance whose leading axis is 1 does not depend on
-theta: each design's covariance is then factored once and every inner log-likelihood is a
-whitened squared distance, so the inner sum is one matrix product per design. Otherwise every
-(theta, d) pair has its own Cholesky factor and log-determinant.
+1. Draw N outer theta_0 and M inner theta_j (in chunks of ``chunk_size``; the last may be short)
+   from the experiment's prior, and one seed for the standard-normal noise eps.
+2. Every design uses the same theta_0, eps and theta_j, so differences between designs carry little
+   Monte Carlo noise (the per-outer-draw terms give their paired errors).
+3. y = mu(theta_0) + L eps with C = L L^T, so log p(y | theta_0) = -|eps|^2 / 2 - log|L| (the
+   -n/2 log 2 pi cancels). The outer draws go through the likelihood in chunk-size batches, since
+   an emulator on every outer draw at once can exceed GPU memory.
+4. For each inner chunk, accumulate logsumexp_j log p(y | theta_j) in log space
+   (``_inner_logsumexp``). The likelihood states what depends on theta through its output shapes:
+   called with parameters (n, 1) and designs (1, D), a covariance with leading axis 1 does not
+   depend on theta, so each design's covariance is factored once and the inner sum is one matrix
+   product of whitened vectors per design. Otherwise every (theta, d) pair has its own Cholesky
+   factor and log-determinant, which is far slower.
+5. After the whole chunks nearest a half, quarter and eighth of M, keep the NMC terms so far
+   (``inner["upper_by_n_inner"]``), for the bias estimate below.
 
-Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>`` (see README).
+Error and sample sizes. The pool-mean EIG (mean over designs and outer draws) has mean squared
+error ~ sigma^2 / N + (b / M)^2: sigma is the spread of the per-draw terms (outer noise, falls with
+N) and b / M the NMC bias (inner, falls only with M), b = 1/2 E_y[Var_theta p(y | theta) / p(y)^2].
+``nmc_allocation`` measures both from one run without the true EIG: the NMC estimate on the first m
+inner draws, U(m) ~ EIG + b / m, gives U(m) - U(M) = b (1/m - 1/M) on shared draws. At a fixed
+budget T = N M the error is smallest at M* = (2 b^2 T / sigma^2)^(1/3), N* = T / M*, where the
+outer noise is sqrt(2) times the bias. The 1/M rate is asymptotic; when rare prior draws dominate
+the inner sum the bias falls more slowly (M^-alpha, alpha < 1) and M* reads low. With ``--budget
+T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTION`` of T) and
+spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
+``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
+
+Design optimization (``--optimize``, ``optimize_designs``): with the draws fixed, the pool-mean PCE
+bound is a deterministic, differentiable function of the design; projected gradient ascent climbs
+it from the best pool designs inside design_args' box and sum bounds (``design_region``,
+``project_designs``), and the result is scored again on fresh draws, since the optimization's own
+draws flatter it.
+
+Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_avg``,
+``eigs_std``, ``eigs_lower``, ``eigs_upper`` under ``step_0``, plus ``allocation``, ``budget`` and
+``optimized``), ``nmc_samples_<stamp>.npz`` with the per-outer-draw lower and upper terms, and
+``nmc_allocation_<stamp>.png``. Compare EIGs within one run; across runs each carries its own
+outer noise and bias.
+
+Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>`` (flags and examples in the README).
 """
 
 import argparse
@@ -67,15 +99,15 @@ def _inner_logsumexp(y, mean, L):
     """logsumexp_j of log N(y_i | mean_j, L_j L_j^T) and of twice it, per outer sample and design,
     up to -n/2 log 2pi (doubled for the second).
 
-    y: (M, D, n) observations; mean: (c, D, n) inner means; L: (1 or c, D, n, n) Cholesky
-    factors, leading axis 1 when the covariance does not depend on theta. Returns two (M, D).
+    y: (N, D, n) observations; mean: (c, D, n) inner means; L: (1 or c, D, n, n) Cholesky
+    factors, leading axis 1 when the covariance does not depend on theta. Returns two (N, D).
     """
     n_outer, n_designs, _ = y.shape
     out = torch.empty(2, n_outer, n_designs, dtype=y.dtype, device=y.device)
     for d in range(n_designs):
         if L.shape[0] == 1:
             Ld = L[0, d]
-            yw = torch.linalg.solve_triangular(Ld, y[:, d].T, upper=False)  # (n, M)
+            yw = torch.linalg.solve_triangular(Ld, y[:, d].T, upper=False)  # (n, N)
             mw = torch.linalg.solve_triangular(Ld, mean[:, d].T, upper=False)  # (n, c)
             sq = yw.pow(2).sum(0)[:, None] + mw.pow(2).sum(0)[None, :] - 2.0 * yw.T @ mw
             out[0, :, d] = torch.logsumexp(-0.5 * sq, dim=1) - _log_det(Ld)
@@ -85,9 +117,9 @@ def _inner_logsumexp(y, mean, L):
         acc = torch.full((2, n_outer), -math.inf, dtype=y.dtype, device=y.device)
         for s in range(0, mean.shape[0], block):
             Lj = L[s : s + block, d]  # (b, n, n)
-            r = y[None, :, d] - mean[s : s + block, d, None]  # (b, M, n)
+            r = y[None, :, d] - mean[s : s + block, d, None]  # (b, N, n)
             z = torch.linalg.solve_triangular(Lj, r.transpose(1, 2), upper=False)
-            ll = -0.5 * z.pow(2).sum(1) - _log_det(Lj)[:, None]  # (b, M)
+            ll = -0.5 * z.pow(2).sum(1) - _log_det(Lj)[:, None]  # (b, N)
             acc = torch.logaddexp(acc, torch.stack([ll, 2.0 * ll]).logsumexp(dim=1))
         out[:, :, d] = acc
     return out[0], out[1]
@@ -130,8 +162,8 @@ def nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
 
 
 def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
-    """``nmc_eig`` on given draws: outer {name: (M, 1)}, inner chunks [{name: (c, 1)}], and the
-    seed of the (M, n_data) standard-normal noise. Deterministic in the designs, and
+    """``nmc_eig`` on given draws: outer {name: (N, 1)}, inner chunks [{name: (c, 1)}], and the
+    seed of the (N, n_data) standard-normal noise. Deterministic in the designs, and
     differentiable in them when grad is enabled (each inner chunk is then recomputed in the
     backward pass rather than stored)."""
     designs = designs.unsqueeze(0)
@@ -168,10 +200,10 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
         n_outer, 1, n_data, dtype=mean_0.dtype, device=mean_0.device, generator=generator
     )
     y = mean_0 + (L_0 @ eps.unsqueeze(-1)).squeeze(-1)
-    log_lik_0 = -0.5 * eps.pow(2).sum(-1) - _log_det(L_0)  # (M, D)
+    log_lik_0 = -0.5 * eps.pow(2).sum(-1) - _log_det(L_0)  # (N, D)
 
     def chunk_lse(parameters):
-        return torch.stack(_inner_logsumexp(y, *draw(parameters)))  # (2, M, D)
+        return torch.stack(_inner_logsumexp(y, *draw(parameters)))  # (2, N, D)
 
     lse = torch.full_like(log_lik_0, -math.inf)
     lse_sq = torch.full_like(log_lik_0, -math.inf)
