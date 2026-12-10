@@ -16,7 +16,14 @@ import pytest
 import torch
 from scipy.optimize import minimize
 
-from bedcosmo.nmc import design_region, nmc_eig, optimize_designs, project_designs
+from bedcosmo.nmc import (
+    _nmc_bounds,
+    design_region,
+    nmc_allocation,
+    nmc_eig,
+    optimize_designs,
+    project_designs,
+)
 
 S = 0.5
 DESIGNS = torch.tensor([[0.2], [1.0], [2.5]], dtype=torch.float64)
@@ -60,7 +67,7 @@ def _run(likelihood, n_inner=20_000, chunk_size=5_000):
 
 
 def test_bounds_bracket_the_closed_form_eig():
-    lower, upper = _run(_fixed_cov_likelihood)
+    lower, upper, _ = _run(_fixed_cov_likelihood)
     exact = _exact_eig()
     se = (0.5 * (lower + upper)).std(0) / math.sqrt(lower.shape[0])
     assert torch.all(lower.mean(0) <= upper.mean(0))
@@ -71,14 +78,73 @@ def test_bounds_bracket_the_closed_form_eig():
 def test_theta_dependent_covariance_path_matches_the_factored_path():
     fixed = _run(_fixed_cov_likelihood)
     per_pair = _run(_theta_cov_likelihood)
-    for a, b in zip(fixed, per_pair):
+    for a, b in zip(fixed[:2], per_pair[:2]):
         torch.testing.assert_close(a, b, rtol=0, atol=1e-8)
+    torch.testing.assert_close(fixed[2], per_pair[2], rtol=1e-6, atol=1e-8)
 
 
 def test_bracket_narrows_with_more_inner_draws():
-    lower_s, upper_s = _run(_fixed_cov_likelihood, n_inner=100, chunk_size=100)
-    lower_l, upper_l = _run(_fixed_cov_likelihood)
+    lower_s, upper_s, _ = _run(_fixed_cov_likelihood, n_inner=100, chunk_size=100)
+    lower_l, upper_l, _ = _run(_fixed_cov_likelihood)
     assert (upper_l - lower_l).mean() < (upper_s - lower_s).mean()
+
+
+def test_nested_halves_reproduce_smaller_runs():
+    """upper_by_n_inner[m] is the NMC estimate from the first m inner draws, on the same outer
+    draws and noise."""
+    torch.manual_seed(0)
+    outer = _sample_prior(4000)
+    inner = [_sample_prior(1000) for _ in range(8)]
+    _, _, diag = _nmc_bounds(_fixed_cov_likelihood, outer, inner, 7, DESIGNS)
+    assert sorted(diag["upper_by_n_inner"]) == [1000, 2000, 4000, 8000]
+    _, upper_half, _ = _nmc_bounds(_fixed_cov_likelihood, outer, inner[:4], 7, DESIGNS)
+    torch.testing.assert_close(diag["upper_by_n_inner"][4000], upper_half, rtol=0, atol=1e-10)
+
+
+def test_allocation_balances_outer_noise_and_inner_bias():
+    """Synthetic terms with U(M) = EIG + b / M exactly: the fit recovers b and alpha = 1, and at the
+    optimum the outer standard error is sqrt(2 alpha) times the bias."""
+    torch.manual_seed(0)
+    n_outer, b, budget = 4000, 50.0, 1e9
+    noise = torch.randn(n_outer, 1, dtype=torch.float64)  # shared by every inner size
+    by_size = {m: 3.0 + b / m + noise.expand(n_outer, 2) for m in (250, 500, 1000, 2000)}
+    inner = {"upper_by_n_inner": by_size, "cv2": torch.full((n_outer, 2), 2 * b)}
+    a = nmc_allocation(by_size[2000], by_size[2000], inner, budget)
+    assert a["status"] == "resolved"
+    assert a["alpha"] == pytest.approx(1.0, abs=1e-9) and a["b"] == pytest.approx(b, rel=1e-9)
+    assert a["b_ess"] == pytest.approx(b)  # 1/2 the mean squared coefficient of variation
+    bias_opt = b / a["n_inner_opt"]
+    assert a["sigma"] / math.sqrt(a["n_outer_opt"]) == pytest.approx(math.sqrt(2) * bias_opt)
+    assert a["n_outer_opt"] * a["n_inner_opt"] == pytest.approx(budget)
+
+
+def test_allocation_bias_matches_a_paired_large_n_inner_run():
+    """The halving estimate of the NMC bias agrees with the drop to a 32x larger inner sample on
+    the same outer draws (whose own bias is ~3% of it)."""
+    runs = {}
+    for n_inner, chunk_size in ((256, 32), (8192, 1024)):
+        torch.manual_seed(0)
+        runs[n_inner] = nmc_eig(
+            _fixed_cov_likelihood, _sample_prior, DESIGNS, 5000, n_inner, chunk_size
+        )
+    a = nmc_allocation(*runs[256], 5000 * 256)
+    drop = (runs[256][1] - runs[8192][1]).mean(1)
+    se = float(drop.std() / math.sqrt(5000))
+    assert a["status"] == "resolved"
+    assert abs(a["bias"] - float(drop.mean())) < 3 * se + 0.2 * float(drop.mean())
+
+
+def test_allocation_flags_too_few_inner_draws_and_noise():
+    torch.manual_seed(0)
+    small = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 20000, 64, 8)
+    assert nmc_allocation(*small, 20000 * 64)["status"] == "pre_asymptotic"
+    torch.manual_seed(0)
+    few_outer = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 200, 4096, 512)
+    assert nmc_allocation(*few_outer, 200 * 4096)["status"] == "unresolved"
+    torch.manual_seed(0)
+    one_chunk = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 100, 1000, 1000)
+    with pytest.raises(ValueError, match="nested inner sample sizes"):
+        nmc_allocation(*one_chunk, 100 * 1000)
 
 
 def test_chunk_size_must_divide_n_inner():

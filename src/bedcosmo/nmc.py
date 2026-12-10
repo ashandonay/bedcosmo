@@ -14,6 +14,14 @@ to Designing Bayesian-Optimal Experiments"):
 
 Their gap is the inner-sample error and closes as N grows; report both.
 
+Choosing the sample sizes (Rainforth et al. 2018, "On Nesting Monte Carlo Estimators", with their
+letters: N outer, M inner draws). The pool-mean EIG has mean squared error ~ sigma^2 / N + bias^2,
+where sigma is the spread of the per-draw terms and the inner bias falls as b / M^alpha (alpha = 1
+when the inner sum is well behaved, less when rare prior draws dominate it). At a fixed budget
+T = N M the error is smallest when the outer standard error is sqrt(2 alpha) times the bias.
+``nmc_allocation`` estimates sigma, b and alpha from one run, using nested halves of the inner
+sample, and reports that optimum.
+
 The likelihood states what it depends on through its output shapes. Called with parameters
 batched (n, 1) and designs (1, D), a covariance whose leading axis is 1 does not depend on
 theta: each design's covariance is then factored once and every inner log-likelihood is a
@@ -54,31 +62,33 @@ def _log_det(L):
 
 
 def _inner_logsumexp(y, mean, L):
-    """logsumexp_j log N(y_i | mean_j, L_j L_j^T) per outer sample and design, up to -n/2 log 2pi.
+    """logsumexp_j of log N(y_i | mean_j, L_j L_j^T) and of twice it, per outer sample and design,
+    up to -n/2 log 2pi (doubled for the second).
 
     y: (M, D, n) observations; mean: (c, D, n) inner means; L: (1 or c, D, n, n) Cholesky
-    factors, leading axis 1 when the covariance does not depend on theta. Returns (M, D).
+    factors, leading axis 1 when the covariance does not depend on theta. Returns two (M, D).
     """
     n_outer, n_designs, _ = y.shape
-    out = torch.empty(n_outer, n_designs, dtype=y.dtype, device=y.device)
+    out = torch.empty(2, n_outer, n_designs, dtype=y.dtype, device=y.device)
     for d in range(n_designs):
         if L.shape[0] == 1:
             Ld = L[0, d]
             yw = torch.linalg.solve_triangular(Ld, y[:, d].T, upper=False)  # (n, M)
             mw = torch.linalg.solve_triangular(Ld, mean[:, d].T, upper=False)  # (n, c)
             sq = yw.pow(2).sum(0)[:, None] + mw.pow(2).sum(0)[None, :] - 2.0 * yw.T @ mw
-            out[:, d] = torch.logsumexp(-0.5 * sq, dim=1) - _log_det(Ld)
+            out[0, :, d] = torch.logsumexp(-0.5 * sq, dim=1) - _log_det(Ld)
+            out[1, :, d] = torch.logsumexp(-sq, dim=1) - 2.0 * _log_det(Ld)
             continue
         block = max(1, _SOLVE_ELEMENTS // n_outer)
-        acc = torch.full((n_outer,), -math.inf, dtype=y.dtype, device=y.device)
+        acc = torch.full((2, n_outer), -math.inf, dtype=y.dtype, device=y.device)
         for s in range(0, mean.shape[0], block):
             Lj = L[s : s + block, d]  # (b, n, n)
             r = y[None, :, d] - mean[s : s + block, d, None]  # (b, M, n)
             z = torch.linalg.solve_triangular(Lj, r.transpose(1, 2), upper=False)
             ll = -0.5 * z.pow(2).sum(1) - _log_det(Lj)[:, None]  # (b, M)
-            acc = torch.logaddexp(acc, torch.logsumexp(ll, dim=0))
-        out[:, d] = acc
-    return out
+            acc = torch.logaddexp(acc, torch.stack([ll, 2.0 * ll]).logsumexp(dim=1))
+        out[:, :, d] = acc
+    return out[0], out[1]
 
 
 def _sample_prior(experiment, n):
@@ -88,7 +98,8 @@ def _sample_prior(experiment, n):
 
 
 def nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
-    """Per-outer-sample PCE (lower) and NMC (upper) EIG terms in nats, each (n_outer, D).
+    """Per-outer-sample PCE (lower) and NMC (upper) EIG terms in nats, each (n_outer, D), and the
+    inner-sample diagnostics that ``nmc_allocation`` reads.
 
     Args:
         likelihood: ``likelihood(parameters, designs) -> (mean, covariance)``, broadcasting
@@ -102,6 +113,12 @@ def nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
 
     The EIG estimates are the means over axis 0; the per-sample terms give paired errors of
     differences between designs.
+
+    Returns:
+        ``(lower, upper, inner)``. ``inner["upper_by_n_inner"]`` maps inner sample sizes to NMC
+        terms (n_outer, D) computed from the first that many inner draws: n_inner and its halves
+        down to n_inner / 8 that are whole numbers of chunks. ``inner["cv2"]`` (n_outer, D) is the
+        squared coefficient of variation of the n_inner inner likelihoods, n_inner / ESS - 1.
     """
     if n_inner % chunk_size:
         raise ValueError(f"chunk_size={chunk_size} must divide n_inner={n_inner}")
@@ -143,19 +160,110 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
     log_lik_0 = -0.5 * eps.pow(2).sum(-1) - _log_det(L_0)  # (M, D)
 
     def chunk_lse(parameters):
-        return _inner_logsumexp(y, *draw(parameters))
+        return torch.stack(_inner_logsumexp(y, *draw(parameters)))  # (2, M, D)
 
     lse = torch.full_like(log_lik_0, -math.inf)
-    for parameters in inner:
+    lse_sq = torch.full_like(log_lik_0, -math.inf)
+    halves = {len(inner) >> k for k in (1, 2, 3) if len(inner) % (1 << k) == 0}
+    upper_by_n_inner = {}
+    n_inner = 0
+    for i, parameters in enumerate(inner, start=1):
         if torch.is_grad_enabled():
             term = torch.utils.checkpoint.checkpoint(chunk_lse, parameters, use_reentrant=False)
         else:
             term = chunk_lse(parameters)
-        lse = torch.logaddexp(lse, term)
-    n_inner = sum(next(iter(p.values())).shape[0] for p in inner)
+        lse = torch.logaddexp(lse, term[0])
+        lse_sq = torch.logaddexp(lse_sq, term[1])
+        n_inner += next(iter(parameters.values())).shape[0]
+        if i in halves:
+            upper_by_n_inner[n_inner] = log_lik_0 - (lse - math.log(n_inner))
     upper = log_lik_0 - (lse - math.log(n_inner))
     lower = log_lik_0 - (torch.logaddexp(lse, log_lik_0) - math.log(n_inner + 1))
-    return lower, upper
+    upper_by_n_inner[n_inner] = upper
+    cv2 = torch.exp(math.log(n_inner) + lse_sq - 2.0 * lse) - 1.0
+    return lower, upper, {"upper_by_n_inner": upper_by_n_inner, "cv2": cv2}
+
+
+def nmc_allocation(lower, upper, inner, budget):
+    """Outer noise and inner bias of the pool-mean EIG, and the sample sizes that minimise its
+    mean squared error at ``budget`` = n_outer x n_inner draws.
+
+    With N outer and M inner draws, MSE ~ sigma^2 / N + (b / M^alpha)^2. sigma is the standard
+    deviation of the per-draw pool-mean midpoint. The bias comes from the pool-mean NMC estimate on
+    nested halves of the inner sample, U(M) = EIG + b / M^alpha, whose differences do not involve
+    the true EIG: the last halving drops by b M^-alpha (2^alpha - 1). alpha is the log2 ratio of
+    the last two drops when both are resolved and the ratio pins alpha to +/- 0.25 and away from
+    zero; otherwise alpha = 1, the well-behaved rate. At N = T / M the MSE is smallest at
+
+        M* = (2 alpha b^2 T / sigma^2)^(1 / (1 + 2 alpha)),   N* = T / M*,
+
+    where sigma / sqrt(N*) = sqrt(2 alpha) b / M*^alpha. The bias is the NMC bound's, which bounds
+    the midpoint's, so M* leans high. Expect a factor ~2 on b: the drops are noisy and the power
+    law is only asymptotic. ``b_ess`` is the delta-method value 1/2 E[Var_theta p(y | theta) /
+    p(y)^2] from the inner likelihoods' spread (``inner["cv2"]``, alpha = 1); it misses rare large
+    likelihoods, so it reads low when the inner sum is heavy-tailed.
+
+    Args:
+        lower, upper, inner: ``nmc_eig``'s outputs, in nats.
+        budget: Total draws T = n_outer x n_inner to allocate.
+
+    Returns:
+        Dict in nats (b in nats x draws^alpha). ``status`` is "resolved" when the last halving
+        lowers U(M) by more than twice its standard error, "unresolved" when that drop is within
+        noise (the bias is below what this run measures), and "pre_asymptotic" when a resolved
+        alpha is not positive (later halvings drop more than earlier ones: n_inner is too small
+        for the power law). Only "resolved" sets ``bias``, ``b``, ``n_inner_opt`` and
+        ``n_outer_opt``.
+    """
+    sizes = sorted(inner["upper_by_n_inner"])
+    if len(sizes) < 2:
+        raise ValueError(
+            f"Need at least two nested inner sample sizes, got {sizes}: make n_inner / chunk_size even"
+        )
+    n_outer = lower.shape[0]
+    pool = [inner["upper_by_n_inner"][m].mean(1) for m in sizes]  # per-draw pool mean, (N,) each
+    drops = [a - b for a, b in zip(pool[:-1], pool[1:])]  # per-draw drop over each halving
+    last = float(drops[-1].mean())
+    last_se = float(drops[-1].std() / math.sqrt(n_outer))
+    alpha, alpha_se = 1.0, None
+    if len(drops) >= 2 and last > 2.0 * last_se:
+        prev = float(drops[-2].mean())
+        if prev > 2.0 * float(drops[-2].std() / math.sqrt(n_outer)):
+            cov = torch.cov(torch.stack([drops[-2], drops[-1]]))
+            var = cov[0, 0] / prev**2 + cov[1, 1] / last**2 - 2.0 * cov[0, 1] / (prev * last)
+            alpha_se = float(var.sqrt()) / (math.log(2) * math.sqrt(n_outer))
+            fitted = math.log2(prev / last)
+            # Use the fit only when it is precise and clearly signed; a pre-asymptotic run has
+            # later halvings dropping more than earlier ones (alpha < 0).
+            if alpha_se <= 0.25 and abs(fitted) > 2.0 * alpha_se:
+                alpha = fitted
+    out = {
+        "sigma": float((0.5 * (lower + upper)).mean(1).std()),
+        "n_inner_sizes": sizes,
+        "step": last,
+        "step_se": last_se,
+        "alpha": alpha,
+        "alpha_se": alpha_se,
+        "b_ess": 0.5 * float(inner["cv2"].mean()),
+        "budget": budget,
+        "status": "unresolved",
+        "bias": None,
+        "b": None,
+        "n_inner_opt": None,
+        "n_outer_opt": None,
+    }
+    if last <= 2.0 * last_se:
+        return out
+    if alpha <= 0:
+        out["status"] = "pre_asymptotic"
+        return out
+    bias = last / (2.0**alpha - 1.0)
+    b = bias * sizes[-1] ** alpha
+    n_inner_opt = (2.0 * alpha * b**2 * budget / out["sigma"] ** 2) ** (1.0 / (1.0 + 2.0 * alpha))
+    out.update(
+        status="resolved", bias=bias, b=b, n_inner_opt=n_inner_opt, n_outer_opt=budget / n_inner_opt
+    )
+    return out
 
 
 def project_designs(designs, lower, upper, sum_lower, sum_upper):
@@ -380,7 +488,7 @@ def main():
         )
         t0 = time.time()
         with torch.no_grad():
-            lower, upper = nmc_eig(
+            lower, upper, inner = nmc_eig(
                 experiment.likelihood,
                 lambda n: _sample_prior(experiment, n),
                 experiment.designs.to(torch.float64),
@@ -389,6 +497,13 @@ def main():
                 args.chunk_size,
             )
         runtime = time.time() - t0
+        # Nested halves of the inner sample exist only when n_inner / chunk_size is even.
+        allocation = None
+        if len(inner["upper_by_n_inner"]) >= 2:
+            allocation = nmc_allocation(lower, upper, inner, args.n_outer * pool_n_inner)
+            for key in ("sigma", "step", "step_se", "b_ess", "bias", "b"):
+                if allocation[key] is not None:
+                    allocation[key] /= math.log(2)
 
         # eig_data's EIGs are in bits, like the flow evaluator's.
         lower, upper = (t.cpu().numpy() / math.log(2) for t in (lower, upper))
@@ -428,7 +543,7 @@ def main():
             # Score the optimized designs and their starts on fresh draws: the optimization's own
             # draws flatter the optimum, and shared fresh draws pair the comparison.
             with torch.no_grad():
-                opt_lower, opt_upper = nmc_eig(
+                opt_lower, opt_upper, _ = nmc_eig(
                     experiment.likelihood,
                     sample_prior,
                     torch.cat([found, starts.to(torch.float64)]),
@@ -474,6 +589,8 @@ def main():
             "n_outer": args.n_outer,
             "n_inner": pool_n_inner,
             "runtime_s": runtime,
+            # Outer noise, inner bias and the MSE-optimal sizes at this run's budget (bits).
+            "allocation": allocation,
             "input_designs": designs.tolist(),
             "nominal_index": nominal_index,
             "nominal_added": len(designs) > n_configured,
@@ -532,6 +649,35 @@ def main():
                 f"{optimized['gain_over_pool']:+.4f} +/- {optimized['gain_over_pool_std']:.4f} "
                 f"over the best start (paired, fresh draws)"
             )
+        a = allocation
+        if a is None:
+            print(
+                "No inner-bias estimate: n_inner / chunk_size is odd, so there is no nested half."
+            )
+        else:
+            print(
+                f"Pool-mean EIG: outer se {a['sigma'] / math.sqrt(args.n_outer):.4f} bits "
+                f"(sigma {a['sigma']:.3f}); NMC drop over the last inner halving "
+                f"{a['step']:.5f} +/- {a['step_se']:.5f} bits, inner sizes {a['n_inner_sizes']}."
+            )
+            if a["status"] == "unresolved":
+                print(
+                    "Inner bias below what this run resolves (the last halving barely moves the "
+                    "NMC estimate): the budget can move from inner to outer draws."
+                )
+            elif a["status"] == "pre_asymptotic":
+                print(
+                    "Inner bias not yet falling as a power law (later halvings drop more than "
+                    "earlier ones): raise --n-inner."
+                )
+            else:
+                print(
+                    f"Inner bias {a['bias']:.5f} bits ~ {a['b']:.3g} / M^{a['alpha']:.2f} "
+                    f"(delta-method b {a['b_ess']:.3g} at alpha = 1). For {a['budget']:.3g} "
+                    f"draws the MSE-optimal split is n_inner ~ {a['n_inner_opt']:.3g}, "
+                    f"n_outer ~ {a['n_outer_opt']:.3g}."
+                )
+                mlflow.log_metric("n_inner_opt", a["n_inner_opt"])
         print("NMC EIG completed.")
 
 
