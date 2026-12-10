@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.6.1] - 2026-12-10
+
+### Changed
+
+- **ShapeFit `base` covar emulators: v5 → v7**, trained on v5's uniform-box data together with v6's (drawn 80% from
+  the tempered chain behind `prior_args_dr1_tempered_shapefit_base.yaml`, T = 16), same architecture, epochs and
+  log-N input. Inside that prior's 68% region the median worst σ error falls from 0.068% to 0.021% and the median
+  worst |ρ error| from 5.8e-4 to 2.1e-4; over v5's uniform-box test split the median worst σ error goes from 0.102%
+  to 0.094% and the 99th percentile from 10.3% to 7.0%.
+- Runs that load `base` now compute slightly different likelihood covariances; nothing else changes.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
