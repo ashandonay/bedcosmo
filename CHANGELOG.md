@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.6.0] - 2026-12-09
+
+### Added
+
+- **`./submit.sh nmc --optimize`**: continuous design optimization. The job runs projected
+  gradient ascent on the PCE bound, with fixed draws, from the best pool designs over design_args'
+  `lower`/`upper`/`sum_lower`/`sum_upper`. It scores the result on fresh draws and records it
+  under `optimized` in `eig_data`, with the paired gain over the pool. The pool itself is only
+  screened, at `--optimize-n-inner` inner draws, to pick the starts. Flags: `--optimize-starts`,
+  `--optimize-n-inner`, `--optimize-steps`. num_tracers emulators need
+  tracer-forecast-emulator >= 0.3.3.
+- `bedcosmo.nmc.optimize_designs`, `project_designs` and `design_region`.
+
+### Changed
+
+- `nmc_eig` draws every prior sample up front and takes its noise from its own seeded generator,
+  so the same draws can be scored again. As a result, a given `pyro_seed` produces different
+  (equally valid) Monte Carlo estimates than in 0.5.1.
+
 ## [0.5.1] - 2026-12-09
 
 ### Added
