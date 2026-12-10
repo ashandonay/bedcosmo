@@ -113,19 +113,19 @@ shapefit:
   dr1:
     base:
       mean:
-        BGS: mean/v7/BGS.pt
-        LRG1: mean/v7/LRG1.pt
-        LRG2: mean/v7/LRG2.pt
-        LRG3: mean/v7/LRG3.pt
-        ELG2: mean/v7/ELG2.pt
-        QSO: mean/v7/QSO.pt
+        BGS: mean/v3/BGS.pt
+        LRG1: mean/v3/LRG1.pt
+        LRG2: mean/v3/LRG2.pt
+        LRG3: mean/v3/LRG3.pt
+        ELG2: mean/v3/ELG2.pt
+        QSO: mean/v3/QSO.pt
       covar:
-        BGS: covar/v7/BGS.pt
-        LRG1: covar/v7/LRG1.pt
-        LRG2: covar/v7/LRG2.pt
-        LRG3: covar/v7/LRG3.pt
-        ELG2: covar/v7/ELG2.pt
-        QSO: covar/v7/QSO.pt
+        BGS: covar/v3/BGS.pt
+        LRG1: covar/v3/LRG1.pt
+        LRG2: covar/v3/LRG2.pt
+        LRG3: covar/v3/LRG3.pt
+        ELG2: covar/v3/ELG2.pt
+        QSO: covar/v3/QSO.pt
     # Native networks taking w0 and wa as inputs, so the covariance follows them under
     # emulator_covariance 'cosmology' too.
     base_w_wa:
