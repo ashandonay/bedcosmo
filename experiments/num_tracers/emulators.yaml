@@ -120,12 +120,12 @@ shapefit:
         ELG2: mean/v7/ELG2.pt
         QSO: mean/v7/QSO.pt
       covar:
-        BGS: covar/v5/BGS.pt
-        LRG1: covar/v5/LRG1.pt
-        LRG2: covar/v5/LRG2.pt
-        LRG3: covar/v5/LRG3.pt
-        ELG2: covar/v5/ELG2.pt
-        QSO: covar/v5/QSO.pt
+        BGS: covar/v7/BGS.pt
+        LRG1: covar/v7/LRG1.pt
+        LRG2: covar/v7/LRG2.pt
+        LRG3: covar/v7/LRG3.pt
+        ELG2: covar/v7/ELG2.pt
+        QSO: covar/v7/QSO.pt
     # Native networks taking w0 and wa as inputs, so the covariance follows them under
     # emulator_covariance 'cosmology' too.
     base_w_wa:
