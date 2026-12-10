@@ -181,6 +181,26 @@ def test_outer_draws_are_batched_without_changing_the_bounds():
         torch.testing.assert_close(a, b, rtol=0, atol=1e-10)
 
 
+@pytest.mark.parametrize("likelihood", [_fixed_cov_likelihood, _theta_cov_likelihood])
+def test_outer_blocks_do_not_change_the_bounds(monkeypatch, likelihood):
+    """Blocks of outer draws bound the memory when every draw has its own covariance; every
+    output, including the nested-subset terms, matches the one-block run."""
+    torch.manual_seed(0)
+    outer = _sample_prior(1000)
+    inner = [_sample_prior(300) for _ in range(5)]
+    one = _nmc_bounds(likelihood, outer, inner, 3, DESIGNS)
+    # 3 designs x 3 data x (1 + 3) = 36 elements per draw with a theta-dependent covariance, 9
+    # without: blocks of 6 or 27 outer draws, the last one short.
+    monkeypatch.setattr("bedcosmo.nmc._OUTER_BLOCK_ELEMENTS", 250)
+    blocked = _nmc_bounds(likelihood, outer, inner, 3, DESIGNS)
+    for a, b in zip(one[:2], blocked[:2]):
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-10)
+    torch.testing.assert_close(one[2]["cv2"], blocked[2]["cv2"], rtol=1e-10, atol=1e-10)
+    assert one[2]["upper_by_n_inner"].keys() == blocked[2]["upper_by_n_inner"].keys()
+    for m, u in one[2]["upper_by_n_inner"].items():
+        torch.testing.assert_close(u, blocked[2]["upper_by_n_inner"][m], rtol=0, atol=1e-10)
+
+
 def _join(chunks):
     return {k: torch.cat([c[k] for c in chunks]) for k in chunks[0]}
 

@@ -26,7 +26,9 @@ How (``nmc_eig`` -> ``_nmc_bounds``):
    Monte Carlo noise (the per-outer-draw terms give their paired errors).
 3. y = mu(theta_0) + L eps with C = L L^T, so log p(y | theta_0) = -|eps|^2 / 2 - log|L| (the
    -n/2 log 2 pi cancels). The outer draws go through the likelihood in chunk-size batches, since
-   an emulator on every outer draw at once can exceed GPU memory.
+   an emulator on every outer draw at once can exceed GPU memory, and steps 3-5 run on blocks of
+   outer draws (``_OUTER_BLOCK_ELEMENTS``), so memory does not grow with N when every draw has
+   its own covariance; each block re-evaluates the inner chunks.
 4. For each inner chunk, accumulate logsumexp_j log p(y | theta_j) in log space
    (``_inner_logsumexp``). The likelihood states what depends on theta through its output shapes:
    called with parameters (n, 1) and designs (1, D), a covariance with leading axis 1 does not
@@ -88,6 +90,10 @@ from bedcosmo.util import (
 # Upper bound on (inner draws x outer draws) per triangular solve when the covariance depends
 # on theta, which bounds the solve's memory at ~n_data x 8 bytes per element.
 _SOLVE_ELEMENTS = 4_000_000
+# Upper bound on (outer draws x the likelihood elements each holds: mean, and Cholesky factors
+# when the covariance depends on theta) per block of outer draws, about 2 GB in float64. Every
+# inner chunk is evaluated once per block, so larger blocks are faster.
+_OUTER_BLOCK_ELEMENTS = 250_000_000
 
 
 def _log_det(L):
@@ -165,7 +171,8 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
     """``nmc_eig`` on given draws: outer {name: (N, 1)}, inner chunks [{name: (c, 1)}], and the
     seed of the (N, n_data) standard-normal noise. Deterministic in the designs, and
     differentiable in them when grad is enabled (each inner chunk is then recomputed in the
-    backward pass rather than stored)."""
+    backward pass rather than stored). The result does not depend on how the outer draws are
+    split into blocks."""
     designs = designs.unsqueeze(0)
     n_designs = designs.shape[1]
 
@@ -187,28 +194,49 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
     # activations for every outer draw at once can exceed GPU memory.
     batch = next(iter(inner[0].values())).shape[0]
     n_outer = next(iter(outer.values())).shape[0]
-    parts = [
-        draw({k: v[s : s + batch] for k, v in outer.items()}) for s in range(0, n_outer, batch)
-    ]
-    mean_0 = torch.cat([mean for mean, _ in parts])
-    # A covariance with no theta axis comes back with leading axis 1 from every batch.
-    fixed = batch > 1 and all(L.shape[0] == 1 for _, L in parts)
-    L_0 = parts[0][1] if fixed else torch.cat([L for _, L in parts])
-    n_data = mean_0.shape[-1]
-    generator = torch.Generator(mean_0.device).manual_seed(noise_seed)
+    # Two draws tell whether the covariance depends on theta, and so how much each outer draw
+    # holds: its mean (D, n_data) and, if so, its Cholesky factors (D, n_data, n_data).
+    with torch.no_grad():
+        probe_mean, probe_L = draw({k: v[:2] for k, v in outer.items()})
+    n_data = probe_mean.shape[-1]
+    per_draw = n_designs * n_data * (1 + (n_data if probe_L.shape[0] > 1 else 0))
+    block = max(1, _OUTER_BLOCK_ELEMENTS // per_draw)
+    generator = torch.Generator(probe_mean.device).manual_seed(noise_seed)
     eps = torch.randn(
-        n_outer, 1, n_data, dtype=mean_0.dtype, device=mean_0.device, generator=generator
+        n_outer, 1, n_data, dtype=probe_mean.dtype, device=probe_mean.device, generator=generator
     )
-    y = mean_0 + (L_0 @ eps.unsqueeze(-1)).squeeze(-1)
-    log_lik_0 = -0.5 * eps.pow(2).sum(-1) - _log_det(L_0)  # (N, D)
+    snapshots = {max(1, round(len(inner) / 2**k)) for k in (1, 2, 3)} - {len(inner)}
+    blocks = []
+    for b in range(0, n_outer, block):
+        outer_b = {k: v[b : b + block] for k, v in outer.items()}
+        n_b = next(iter(outer_b.values())).shape[0]
+        parts = [
+            draw({k: v[s : s + batch] for k, v in outer_b.items()}) for s in range(0, n_b, batch)
+        ]
+        mean_0 = torch.cat([mean for mean, _ in parts])
+        # A covariance with no theta axis comes back with leading axis 1 from every batch.
+        fixed = batch > 1 and all(L.shape[0] == 1 for _, L in parts)
+        L_0 = parts[0][1] if fixed else torch.cat([L for _, L in parts])
+        eps_b = eps[b : b + block]
+        y = mean_0 + (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1)
+        log_lik_0 = -0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0)  # (n_b, D)
+        blocks.append(_inner_terms(draw, y, log_lik_0, inner, snapshots))
+    upper_by_n_inner = {m: torch.cat([u[m] for _, _, u, _ in blocks]) for m in blocks[0][2]}
+    lower = torch.cat([lo for lo, _, _, _ in blocks])
+    upper = torch.cat([up for _, up, _, _ in blocks])
+    cv2 = torch.cat([c for _, _, _, c in blocks])
+    return lower, upper, {"upper_by_n_inner": upper_by_n_inner, "cv2": cv2}
+
+
+def _inner_terms(draw, y, log_lik_0, inner, snapshots):
+    """One block of outer draws against every inner chunk: lower, upper and cv2 (n_b, D), and the
+    NMC terms after each chunk count in ``snapshots`` and at the end, keyed by inner draws."""
 
     def chunk_lse(parameters):
-        return torch.stack(_inner_logsumexp(y, *draw(parameters)))  # (2, N, D)
+        return torch.stack(_inner_logsumexp(y, *draw(parameters)))  # (2, n_b, D)
 
     lse = torch.full_like(log_lik_0, -math.inf)
     lse_sq = torch.full_like(log_lik_0, -math.inf)
-    # Snapshots at the chunk counts nearest a half, quarter and eighth of the inner draws.
-    snapshots = {max(1, round(len(inner) / 2**k)) for k in (1, 2, 3)} - {len(inner)}
     upper_by_n_inner = {}
     n_inner = 0
     for i, parameters in enumerate(inner, start=1):
@@ -225,7 +253,7 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
     lower = log_lik_0 - (torch.logaddexp(lse, log_lik_0) - math.log(n_inner + 1))
     upper_by_n_inner[n_inner] = upper
     cv2 = torch.exp(math.log(n_inner) + lse_sq - 2.0 * lse) - 1.0
-    return lower, upper, {"upper_by_n_inner": upper_by_n_inner, "cv2": cv2}
+    return lower, upper, upper_by_n_inner, cv2
 
 
 def _rate_ratio(m, alpha):
