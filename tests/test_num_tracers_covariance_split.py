@@ -64,7 +64,7 @@ def test_runs_share_draws():
     torch.manual_seed(KW["seed"])
     direct = nmc_eig(
         _fiducial, _sample_prior, DESIGNS, KW["n_outer"], KW["n_inner"], KW["chunk_size"]
-    )
+    )[:2]
     assert all(torch.equal(a, b) for a, b in zip(out["fiducial"], direct))
     # A theta-independent cosmology covariance is a rescaled fiducial one: matching the volume
     # reproduces it, so the theta-dependence pieces vanish draw by draw.

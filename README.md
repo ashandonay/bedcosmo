@@ -373,6 +373,15 @@ For a Gaussian likelihood, `bedcosmo.nmc` computes each design's EIG directly by
 
 How it works: `p(y | d)` is averaged over `--n-inner` prior draws, shared by every design, for each of `--n-outer` simulated observations (also shared, so differences between designs carry little noise). Two estimators come from the same draws and bracket the true EIG in expectation: PCE (lower; the inner average includes the draw that generated `y`) and NMC (upper; it does not). `eigs_avg` is their midpoint, `eigs_lower`/`eigs_upper` the bounds, and `eigs_std` the outer-sample standard error. When the bracket (`max_bracket_width` in the job log and MLflow metrics) is not small next to the differences between designs, raise `--n-inner`. `nmc_samples_*.npz` holds the per-outer-sample terms for paired comparisons between designs.
 
+Choosing the sample sizes: the pool-mean EIG's error is the outer standard error (≈ σ/√n_outer) plus the inner bias (≈ b/n_inner), and at a fixed budget T = n_outer × n_inner it is smallest at n_inner* = (2b²T/σ²)^(1/3), where the outer error is √2 times the bias (Rainforth et al. 2018). `--budget T` (in place of `--n-outer`/`--n-inner`; not with `--optimize`) has the job choose them: a pilot run on 10% of T (2000 outer draws, inner draws in at least 8 chunks) measures σ and b, and the rest of T goes to that split (with `--chunk-size` capped at n_inner/8 so the main run measures them too). b comes from the NMC estimate on nested subsets of the inner draws, the whole chunks nearest a half, quarter and eighth, whose differences do not involve the true EIG: U(m) − U(n_inner) = b(1/m − 1/n_inner). Every run with two or more chunks prints this estimate and the optimal split for its own budget, and `eig_data`'s `allocation` holds it in bits; with `--budget`, `eig_data`'s `budget` holds the pilot's estimate and the chosen sizes. `status` is `resolved`, or `bound` when the drop is within its noise: `bias` is then an upper bound and the chosen n_inner errs high. The 1/n_inner rate is asymptotic: when rare prior draws dominate the inner sum (base_omegak_w_wa in the BAO sweep fell nearer n_inner^-½) the bias above the measured range is underestimated and n_inner* reads low. `alpha_fit` is the local rate that fits the last two drops, logged as a warning sign only, since it is too noisy to use. Expect a factor ~2 on b; the BAO sweep in `$SCRATCH/bedcosmo/num_tracers/offline/nmc_nm_sweep_20261209/` found the optimum near n_inner ≈ 6×10⁴, n_outer ≈ 3.5×10⁴ for `base` at the 2000 × 10⁶ production budget (error 0.013 bits against 0.045 for production), and `--budget 2e9` runs chose 5–7×10⁴.
+
+Every run with an `allocation` also saves `nmc_allocation_<stamp>.png` beside its `eig_data`: error against n_inner at the run's own budget, with the outer noise σ√(n_inner/T), the fitted inner bias b/n_inner with the bias it measured at each nested subset (points off the line mean the bias does not fall as 1/n_inner), their RMSE and its minimum, the run itself, and with `--budget` the pilot's choice. To check the 1/n_inner assumption across a sweep, `scripts/plot_nmc_sweep.py` draws the same curve at a fixed budget from several runs at different `--n-inner`, using each one's measured NMC − PCE gap as the bias (no rate assumed; the runs need not be at that budget, since the bias depends only on n_inner):
+
+```bash
+python scripts/plot_nmc_sweep.py --budget 2e9 --out rmse_vs_n_inner.png \
+    --group base RUN_DIR [RUN_DIR ...] --group base_omegak_w_wa RUN_DIR [...]
+```
+
 `ComparisonPlotter.compare_eig_bounds` draws NMC runs on one design pool in three tiers, designs ranked by the first run's EIG: the EIG with its ±1σ error and the PCE-to-NMC band, the bound gap on a log scale, and the design values. Runs on the same pool in any order line up by design (for example `emulator_covariance` fiducial vs cosmology):
 
 ```python
@@ -389,7 +398,7 @@ The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`,
 |------|-------------|---------|
 | `--n-outer` | Simulated observations per design | 2000 |
 | `--n-inner` | Inner prior draws for `p(y \| d)` | 1000000 |
-| `--chunk-size` | Inner draws per prior call and likelihood evaluation; divides `--n-inner` | 10000 |
+| `--chunk-size` | Inner draws per prior call and likelihood evaluation; the last chunk takes the remainder of `--n-inner` | 10000 |
 | `--exclude-nominal` | Leave the nominal design out of the pool, as in eval | off |
 | `--device` | Torch device. With `cuda` the job stops if torch sees no GPU instead of silently running on CPU; pass `cpu` to run there | `cuda` |
 | `--optimize` | Screen the pool at `--optimize-n-inner`, then optimize the design continuously (below) | off |

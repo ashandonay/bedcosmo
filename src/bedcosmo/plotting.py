@@ -8213,3 +8213,266 @@ def plot_input_transform(experiment, n_samples=200_000, seed=0):
     # Keep ~0.5 in at the top for the suptitle, whatever the number of rows.
     fig.tight_layout(rect=(0, 0, 1, 1 - 0.5 / fig.get_figheight()))
     return fig, stats
+
+
+# Fixed series order for NMC error-budget plots; more groups than colors is an error, not a cycle.
+NMC_COLORS = ("#2a6fdb", "#d9534f", "#2e9e5b", "#8e5bd6")
+
+
+def _nmc_error_curves(ax, n_inner, sigma, bias, budget, color):
+    """Outer noise sigma sqrt(M/T) (dashed), inner bias (dotted) and their RMSE (solid) against
+    inner draws M at budget T = N x M, all in bits; marks the RMSE minimum. Returns (M*, RMSE*)."""
+    outer = sigma * np.sqrt(n_inner / budget)
+    rmse = np.hypot(outer, bias)
+    i = int(np.argmin(rmse))
+    ax.plot(n_inner, outer, "--", color=color, lw=1.3, alpha=0.8)
+    ax.plot(n_inner, bias, ":", color=color, lw=1.3, alpha=0.8)
+    ax.plot(n_inner, rmse, "-", color=color, lw=2.4)
+    ax.plot(n_inner[i], rmse[i], "o", color=color, ms=10, mec="black", zorder=5)
+    return n_inner[i], rmse[i]
+
+
+def _sci(x):
+    """x as mathtext a×10^b, two significant figures."""
+    e = int(np.floor(np.log10(x)))
+    a = float(f"{x / 10**e:.2g}")
+    if a == 10:
+        a, e = 1.0, e + 1
+    return f"$10^{{{e}}}$" if a == 1 else f"${a:g}\\times10^{{{e}}}$"
+
+
+def _nmc_error_axes(ax, budget, bias_label, extra_handles):
+    """Log axes, title and the shared legend of the NMC error-budget plots."""
+    ax.set(
+        xscale="log",
+        yscale="log",
+        xlabel="M (inner draws);  N = T / M",
+        ylabel="error in pool-mean EIG [bits]",
+        title=f"T = N × M = {_sci(budget)}",
+    )
+    ax.grid(True, which="major", color="#eeeeee", lw=0.8)
+    ax.spines[["top", "right"]].set_visible(False)
+    grey = "#555555"
+    handles = [
+        Line2D([], [], color=grey, lw=2.4, label="RMSE = √(outer² + bias²)"),
+        Line2D([], [], color=grey, lw=1.3, ls="--", label="outer noise σ√(M/T)"),
+        Line2D([], [], color=grey, lw=1.3, ls=":", marker="o", ms=4, label=bias_label),
+        Line2D(
+            [],
+            [],
+            color=grey,
+            ls="",
+            marker="o",
+            ms=9,
+            mec="black",
+            label="minimum (M*, N* = T/M*)",
+        ),
+    ] + extra_handles
+    ax.legend(
+        handles=handles,
+        frameon=False,
+        fontsize=9,
+        loc="upper center",
+        ncol=2,
+        bbox_to_anchor=(0.5, -0.14),
+    )
+
+
+def plot_nmc_allocation(allocation, n_outer, n_inner, budget_split=None):
+    """One NMC run's error budget against inner draws M, at its own budget T = N x M (bits).
+
+    Outer noise is sigma sqrt(M/T) from the run's per-draw spread; inner bias is b/M from the
+    nested-subset fit. The markers are the bias the run measured at each subset size m,
+    U(m) - U(n_inner) + bias(n_inner), with the paired standard error of the drop: points off
+    the b/M line mean the bias does not fall as 1/M. A star marks this run's (M, error); with
+    ``--budget``, a diamond marks the pilot's predicted error at the M it chose.
+
+    Args:
+        allocation: ``eig_data["allocation"]`` (bits), from ``nmc.nmc_allocation``.
+        n_outer, n_inner: The run's sample sizes.
+        budget_split: ``eig_data["budget"]`` for a ``--budget`` run, else None.
+
+    Returns:
+        The figure.
+    """
+    a = allocation
+    budget = a["budget"]
+    sizes = np.asarray(a["n_inner_sizes"], dtype=float)
+    hi = min(budget, 20 * max(n_inner, a["n_inner_opt"]))
+    M = np.logspace(np.log10(sizes[0] / 4), np.log10(hi), 400)
+    color = NMC_COLORS[0]
+    fig, ax = plt.subplots(figsize=(7.5, 6))
+    m_opt, rmse_opt = _nmc_error_curves(ax, M, a["sigma"], a["b"] / M, budget, color)
+    # The bias at n_inner carries the last drop's standard error, scaled like the bias itself.
+    bias_se = a["step_se"] / (sizes[-1] / sizes[-2] - 1.0)
+    measured = np.array(a["drop_to_full"] + [0.0]) + a["bias"]
+    err = np.array(a["drop_to_full_se"] + [bias_se])
+    ax.errorbar(sizes, measured, yerr=err, fmt="o", color=color, ms=5, capsize=2, zorder=4)
+    run_error = np.hypot(a["sigma"] / np.sqrt(n_outer), a["bias"])
+    ax.plot(n_inner, run_error, "*", color=color, ms=16, mec="black", zorder=6)
+    extra = [
+        Line2D(
+            [],
+            [],
+            color="#555555",
+            ls="",
+            marker="*",
+            ms=13,
+            mec="black",
+            label=f"this run (N={n_outer:,}, M={n_inner:,})",
+        )
+    ]
+    if budget_split is not None:
+        ax.plot(
+            budget_split["n_inner"],
+            budget_split["pilot"]["rmse_opt"],
+            "D",
+            ms=8,
+            mfc="white",
+            mec="black",
+            zorder=6,
+        )
+        extra.append(
+            Line2D(
+                [],
+                [],
+                color="#555555",
+                ls="",
+                marker="D",
+                ms=7,
+                mfc="white",
+                mec="black",
+                label="pilot's choice and predicted error",
+            )
+        )
+    status = "resolved" if a["status"] == "resolved" else "upper bound (not resolved)"
+    rate = (
+        ""
+        if a["alpha_fit"] is None
+        else f"\nlocal rate M^-{a['alpha_fit']:.2f} ± {a['alpha_fit_se']:.2f} (noisy)"
+    )
+    ax.text(
+        0.02,
+        0.03,
+        f"M* ≈ {_sci(m_opt)}, N* ≈ {_sci(budget / m_opt)}, RMSE {rmse_opt:.2g} bits\n"
+        f"bias at M={n_inner:,}: {a['bias']:.3g} bits, {status}{rate}",
+        transform=ax.transAxes,
+        fontsize=9,
+        va="bottom",
+        bbox=dict(fc="white", ec="none", alpha=0.85),
+    )
+    _nmc_error_axes(ax, budget, "inner bias b/M (fit; points measured)", extra)
+    fig.tight_layout()
+    return fig
+
+
+def _load_nmc_run(path):
+    """Sample sizes, per-draw spread sigma, pool-mean NMC - PCE gap (bits) and ``budget`` block
+    of an nmc run: its artifacts directory (or MLflow run directory), latest eig_data."""
+    artifacts = (
+        os.path.join(path, "artifacts") if os.path.isdir(os.path.join(path, "artifacts")) else path
+    )
+    eig_paths = sorted(glob_module.glob(os.path.join(artifacts, "eig_data_*.json")))
+    if not eig_paths:
+        raise FileNotFoundError(f"No eig_data_*.json in {artifacts}")
+    with open(eig_paths[-1]) as f:
+        eig_data = json.load(f)
+    if eig_data.get("eig_method") != "nmc":
+        raise ValueError(f"{eig_paths[-1]} is not an nmc run")
+    stamp = os.path.basename(eig_paths[-1])[len("eig_data_") : -len(".json")]
+    with np.load(os.path.join(artifacts, f"nmc_samples_{stamp}.npz")) as samples:
+        lower, upper = samples["lower"], samples["upper"]  # (n_outer, D), bits
+    return {
+        "n_outer": eig_data["n_outer"],
+        "n_inner": eig_data["n_inner"],
+        "sigma": float((0.5 * (lower + upper)).mean(1).std()),
+        "gap": float((upper - lower).mean()),
+        "budget": eig_data.get("budget"),
+    }
+
+
+def plot_nmc_sweep(groups, budget):
+    """Error budget at a fixed T = N x M from a sweep of nmc runs over inner draws M (bits).
+
+    Unlike ``plot_nmc_allocation`` this assumes no rate: the inner bias at each M is the measured
+    pool-mean NMC - PCE gap (an upper bound on the midpoint's bias) from the run with the most
+    outer draws at that M, joined log-linearly; outer noise is sigma sqrt(M/T), with sigma from
+    the run with the most inner draws. The bias depends only on M, so the runs need not be at
+    T. Stars mark runs made at T (within 1%); diamonds mark ``--budget`` runs at their pilot's
+    predicted error.
+
+    Args:
+        groups: {label: [run directories]}, one curve per label (e.g. per cosmo model), each with
+            runs at two or more distinct n_inner.
+        budget: T, total draws N x M.
+
+    Returns:
+        The figure.
+    """
+    if len(groups) > len(NMC_COLORS):
+        raise ValueError(f"At most {len(NMC_COLORS)} groups, got {len(groups)}")
+    fig, ax = plt.subplots(figsize=(8, 6.4))
+    handles = []
+    for (label, paths), color in zip(groups.items(), NMC_COLORS):
+        runs = [_load_nmc_run(p) for p in paths]
+        best = {}
+        for r in runs:
+            if r["n_outer"] > best.get(r["n_inner"], {"n_outer": 0})["n_outer"]:
+                best[r["n_inner"]] = r
+        if len(best) < 2:
+            raise ValueError(f"{label}: need runs at two or more n_inner, got {sorted(best)}")
+        sizes = np.array(sorted(best), dtype=float)
+        gaps = np.array([best[m]["gap"] for m in sorted(best)])
+        sigma = max(runs, key=lambda r: (r["n_inner"], r["n_outer"]))["sigma"]
+        M = np.logspace(np.log10(sizes[0]), np.log10(sizes[-1]), 400)
+        bias = np.exp(np.interp(np.log(M), np.log(sizes), np.log(gaps)))
+        m_opt, rmse_opt = _nmc_error_curves(ax, M, sigma, bias, budget, color)
+        ax.plot(sizes, gaps, "o", color=color, ms=4, alpha=0.8)
+        for r in runs:
+            if abs(r["n_outer"] * r["n_inner"] / budget - 1.0) < 0.01:
+                ax.plot(
+                    r["n_inner"],
+                    np.hypot(sigma / np.sqrt(r["n_outer"]), best[r["n_inner"]]["gap"]),
+                    "*",
+                    color=color,
+                    ms=16,
+                    mec="black",
+                    zorder=6,
+                )
+            if r["budget"] is not None:
+                ax.plot(
+                    r["n_inner"],
+                    r["budget"]["pilot"]["rmse_opt"],
+                    "D",
+                    color=color,
+                    ms=8,
+                    mfc="white",
+                    mec="black",
+                    zorder=6,
+                )
+        handles.append(
+            Line2D(
+                [],
+                [],
+                color=color,
+                lw=2.4,
+                label=f"{label}: M* ≈ {_sci(m_opt)}, N* ≈ {_sci(budget / m_opt)}, RMSE {rmse_opt:.2g}",
+            )
+        )
+    handles += [
+        Line2D([], [], color="#555555", ls="", marker="*", ms=13, mec="black", label="run at T"),
+        Line2D(
+            [],
+            [],
+            color="#555555",
+            ls="",
+            marker="D",
+            ms=7,
+            mfc="white",
+            mec="black",
+            label="--budget run (pilot's predicted error)",
+        ),
+    ]
+    _nmc_error_axes(ax, budget, "inner bias (measured NMC − PCE gap)", handles)
+    fig.tight_layout()
+    return fig

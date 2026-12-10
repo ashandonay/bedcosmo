@@ -104,7 +104,9 @@ def covariance_split(
     out = {"offset": offset}
     for name in runs:
         reseed()
-        out[name] = nmc_eig(likelihoods[name], sample_prior, designs, n_outer, n_inner, chunk_size)
+        out[name] = nmc_eig(likelihoods[name], sample_prior, designs, n_outer, n_inner, chunk_size)[
+            :2
+        ]
         print(
             f"{name}: pool-mean EIG {0.5 * (out[name][0] + out[name][1]).mean() / math.log(2):.3f} bits",
             flush=True,
