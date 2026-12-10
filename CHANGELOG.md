@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.7.1] - 2026-12-10
+
+### Changed
+
+- The ShapeFit `base` emulator paths in `experiments/num_tracers/emulators.yaml` move from `mean/v7` and
+  `covar/v7` to `mean/v3` and `covar/v3`. The networks are the same files: tracer-forecast-emulator's
+  ShapeFit `base` datasets were renumbered to match `base_w_wa` (v1 uniform prior box, v2 tempered prior,
+  v3 the two combined). Results do not change.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added
