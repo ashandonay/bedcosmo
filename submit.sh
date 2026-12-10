@@ -30,6 +30,7 @@ if [ $# -eq 0 ]; then
     echo "  nmc                  - Nested Monte Carlo EIG over the design pool, without training a flow"
     echo "                         (Gaussian likelihoods; reads train_args.yaml like train; one GPU)"
     echo "                         Options: --n-outer (2000), --n-inner (1000000), --chunk-size (10000), --exclude-nominal"
+    echo "                         or --budget T (pilot on 10%, then the MSE-optimal n_outer x n_inner = T)"
     echo "                         Optional: --nf-eig-data; add --nf-checkpoint PATH.pt (+ run id) for NF posteriors, else EIG-only + grid posterior"
     echo ""
     echo "Grid options:"

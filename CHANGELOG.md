@@ -6,15 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.7.0] - 2026-12-09
+## [0.7.0] - 2026-12-10
 
 ### Added
 
-- `bedcosmo.nmc.nmc_allocation`: from one NMC run, the outer spread σ, the inner bias b / n_inner^α (from the NMC estimate on nested halves of the inner draws) and the `n_outer`, `n_inner` that minimise the pool-mean EIG's mean squared error at the run's budget. `nmc` jobs print it and save it under `allocation` in `eig_data`.
+- `./submit.sh nmc --budget T`: the job chooses `n_outer` and `n_inner` itself. A pilot run on 10% of T measures the outer spread σ and the inner bias b, and the rest of T goes to the split that minimises the pool-mean EIG's mean squared error, n_inner = (2b²T/σ²)^(1/3). `eig_data` records the pilot and the choice under `budget`.
+- `bedcosmo.nmc.nmc_allocation` and `choose_n_outer_n_inner`. Every `nmc` job also prints σ, b and the optimal split for its own budget, and saves them under `allocation` in `eig_data`.
+- Every `nmc` job with an `allocation` saves `nmc_allocation_<stamp>.png`: its error budget against n_inner (outer noise, fitted and measured inner bias, RMSE, optimum).
+- `scripts/plot_nmc_sweep.py` (`plotting.plot_nmc_sweep`): the fixed-budget error curve from a sweep of `nmc` runs over `--n-inner`, using each run's measured NMC − PCE gap.
 
 ### Changed
 
 - `nmc_eig` returns `(lower, upper, inner)`: `inner` holds the NMC terms at nested inner sample sizes and the inner likelihoods' squared coefficient of variation.
+- `--chunk-size` no longer has to divide `--n-inner`: the last chunk takes the remainder.
+- The outer draws go through the likelihood in batches of `--chunk-size`, so large `n_outer` no longer runs an emulator out of GPU memory. Results are unchanged.
 
 ## [0.6.1] - 2026-12-10
 

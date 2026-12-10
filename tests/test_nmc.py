@@ -18,6 +18,7 @@ from scipy.optimize import minimize
 
 from bedcosmo.nmc import (
     _nmc_bounds,
+    choose_n_outer_n_inner,
     design_region,
     nmc_allocation,
     nmc_eig,
@@ -89,33 +90,39 @@ def test_bracket_narrows_with_more_inner_draws():
     assert (upper_l - lower_l).mean() < (upper_s - lower_s).mean()
 
 
-def test_nested_halves_reproduce_smaller_runs():
+def test_nested_subsets_reproduce_smaller_runs():
     """upper_by_n_inner[m] is the NMC estimate from the first m inner draws, on the same outer
-    draws and noise."""
+    draws and noise, at the chunk counts nearest a half, quarter and eighth: 7 chunks (the last
+    one short) give 4, 2 and 1."""
     torch.manual_seed(0)
     outer = _sample_prior(4000)
-    inner = [_sample_prior(1000) for _ in range(8)]
+    inner = [_sample_prior(1000) for _ in range(6)] + [_sample_prior(500)]
     _, _, diag = _nmc_bounds(_fixed_cov_likelihood, outer, inner, 7, DESIGNS)
-    assert sorted(diag["upper_by_n_inner"]) == [1000, 2000, 4000, 8000]
-    _, upper_half, _ = _nmc_bounds(_fixed_cov_likelihood, outer, inner[:4], 7, DESIGNS)
-    torch.testing.assert_close(diag["upper_by_n_inner"][4000], upper_half, rtol=0, atol=1e-10)
+    assert sorted(diag["upper_by_n_inner"]) == [1000, 2000, 4000, 6500]
+    _, upper_sub, _ = _nmc_bounds(_fixed_cov_likelihood, outer, inner[:4], 7, DESIGNS)
+    torch.testing.assert_close(diag["upper_by_n_inner"][4000], upper_sub, rtol=0, atol=1e-10)
 
 
-def test_allocation_balances_outer_noise_and_inner_bias():
-    """Synthetic terms with U(M) = EIG + b / M exactly: the fit recovers b and alpha = 1, and at the
-    optimum the outer standard error is sqrt(2 alpha) times the bias."""
+@pytest.mark.parametrize("sizes", [(250, 500, 1000, 2000), (1000, 2000, 4000, 7000)])
+def test_allocation_balances_outer_noise_and_inner_bias(sizes):
+    """Synthetic terms with U(M) = EIG + b / M exactly, at halvings or uneven steps: the fit gives
+    b and a local rate of 1, and at the optimum the outer standard error is sqrt(2) times the bias.
+    """
     torch.manual_seed(0)
     n_outer, b, budget = 4000, 50.0, 1e9
     noise = torch.randn(n_outer, 1, dtype=torch.float64)  # shared by every inner size
-    by_size = {m: 3.0 + b / m + noise.expand(n_outer, 2) for m in (250, 500, 1000, 2000)}
+    by_size = {m: 3.0 + b / m + noise.expand(n_outer, 2) for m in sizes}
     inner = {"upper_by_n_inner": by_size, "cv2": torch.full((n_outer, 2), 2 * b)}
-    a = nmc_allocation(by_size[2000], by_size[2000], inner, budget)
+    a = nmc_allocation(by_size[sizes[-1]], by_size[sizes[-1]], inner, budget)
     assert a["status"] == "resolved"
-    assert a["alpha"] == pytest.approx(1.0, abs=1e-9) and a["b"] == pytest.approx(b, rel=1e-9)
+    assert a["alpha_fit"] == pytest.approx(1.0, abs=1e-6) and a["b"] == pytest.approx(b, rel=1e-9)
     assert a["b_ess"] == pytest.approx(b)  # 1/2 the mean squared coefficient of variation
+    expected = [b * (1 / m - 1 / sizes[-1]) for m in sizes[:-1]]
+    assert a["drop_to_full"] == pytest.approx(expected, rel=1e-9)
     bias_opt = b / a["n_inner_opt"]
     assert a["sigma"] / math.sqrt(a["n_outer_opt"]) == pytest.approx(math.sqrt(2) * bias_opt)
     assert a["n_outer_opt"] * a["n_inner_opt"] == pytest.approx(budget)
+    assert a["rmse_opt"] == pytest.approx(math.sqrt(3) * bias_opt)
 
 
 def test_allocation_bias_matches_a_paired_large_n_inner_run():
@@ -134,22 +141,56 @@ def test_allocation_bias_matches_a_paired_large_n_inner_run():
     assert abs(a["bias"] - float(drop.mean())) < 3 * se + 0.2 * float(drop.mean())
 
 
-def test_allocation_flags_too_few_inner_draws_and_noise():
+def test_allocation_bounds_an_unresolved_bias_and_needs_two_chunks():
+    """With too few outer draws to resolve the last drop, the bias is reported as an upper bound
+    (drop + 2 se, scaled to the bias at n_inner), which pushes n_inner up rather than down."""
     torch.manual_seed(0)
-    small = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 20000, 64, 8)
-    assert nmc_allocation(*small, 20000 * 64)["status"] == "pre_asymptotic"
-    torch.manual_seed(0)
-    few_outer = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 200, 4096, 512)
-    assert nmc_allocation(*few_outer, 200 * 4096)["status"] == "unresolved"
+    few_outer = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 200, 4000, 512)
+    a = nmc_allocation(*few_outer, 200 * 4000)
+    assert a["status"] == "bound"
+    m, n_inner = a["n_inner_sizes"][-2:]
+    assert (m, n_inner) == (2048, 4000)
+    assert a["bias"] == pytest.approx((max(a["step"], 0.0) + 2 * a["step_se"]) / (n_inner / m - 1))
     torch.manual_seed(0)
     one_chunk = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 100, 1000, 1000)
     with pytest.raises(ValueError, match="nested inner sample sizes"):
         nmc_allocation(*one_chunk, 100 * 1000)
 
 
-def test_chunk_size_must_divide_n_inner():
-    with pytest.raises(ValueError, match="must divide"):
-        nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 10, 100, 30)
+def test_budget_split_lands_near_the_optimum():
+    """The pilot's split of 2e7 draws is near the MSE optimum (b ~ 28 nats x draws from paired
+    large-n_inner runs, sigma ~ 1.1 nats: n_inner* ~ 3000), and stays within the budget."""
+    torch.manual_seed(0)
+    split = choose_n_outer_n_inner(_fixed_cov_likelihood, _sample_prior, DESIGNS, 2e7, 10_000)
+    pilot_cost = split["pilot_n_outer"] * split["pilot_n_inner"]
+    assert pilot_cost <= 0.1 * 2e7
+    assert split["chunk_size"] == math.ceil(split["n_inner"] / 8)  # the main run checks itself
+    assert split["n_outer"] * split["n_inner"] + pilot_cost <= 2e7
+    assert 1000 < split["n_inner"] < 9000
+
+
+def test_outer_draws_are_batched_without_changing_the_bounds():
+    """The outer draws go through the likelihood in inner-chunk batches; the result does not
+    depend on how many batches there are."""
+    torch.manual_seed(0)
+    outer = _sample_prior(1000)
+    inner = [_sample_prior(300) for _ in range(4)]  # 1000 outer draws: batches of 300 + a 100
+    one = _nmc_bounds(_theta_cov_likelihood, outer, [_join(inner)], 3, DESIGNS)
+    batched = _nmc_bounds(_theta_cov_likelihood, outer, inner, 3, DESIGNS)
+    for a, b in zip(one[:2], batched[:2]):
+        torch.testing.assert_close(a, b, rtol=0, atol=1e-10)
+
+
+def _join(chunks):
+    return {k: torch.cat([c[k] for c in chunks]) for k in chunks[0]}
+
+
+def test_a_short_last_chunk_takes_any_n_inner():
+    """chunk_size need not divide n_inner: the last chunk holds the remainder."""
+    torch.manual_seed(0)
+    lower, upper, inner = nmc_eig(_fixed_cov_likelihood, _sample_prior, DESIGNS, 10, 100, 30)
+    assert sorted(inner["upper_by_n_inner"]) == [30, 60, 100]
+    assert lower.shape == upper.shape == (10, 3)
 
 
 def test_job_fails_without_cuda_unless_cpu_is_asked_for(monkeypatch):
@@ -345,3 +386,94 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     assert eig_data["n_inner"] == 200
     assert eig_data["optimized"]["n_inner"] == 200
     assert eig_data["optimized"]["score_n_inner"] == 400
+
+
+def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
+    """--budget runs a pilot, then the main pass at the chosen split, and records both."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        run_args["design_args"] = {"labels": ["a", "b", "c", "d"]}
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    calls = []
+
+    def spy(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
+        calls.append((n_outer, n_inner))
+        return nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size)
+
+    monkeypatch.setattr(nmc, "nmc_eig", spy)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id]
+    monkeypatch.setattr("sys.argv", argv + ["--device", "cpu", "--budget", "2e6"])
+    nmc.main()
+
+    artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+    [eig_path] = Path(artifacts).glob("eig_data_*.json")
+    eig_data = json.loads(eig_path.read_text())
+    budget = eig_data["budget"]
+    assert calls == [
+        (budget["pilot_n_outer"], budget["pilot_n_inner"]),
+        (budget["n_outer"], budget["n_inner"]),
+    ]
+    assert (eig_data["n_outer"], eig_data["n_inner"]) == (budget["n_outer"], budget["n_inner"])
+    assert budget["pilot"]["status"] in ("resolved", "bound")
+    # The run draws its own error budget beside eig_data.
+    assert [p.stem for p in Path(artifacts).glob("nmc_allocation_*.png")] == [
+        eig_path.stem.replace("eig_data", "nmc_allocation")
+    ]
+
+
+def _toy_run(tmp_path, monkeypatch, n_outer, n_inner):
+    """One nmc job on the allocation model; returns its artifacts directory."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        run_args["design_args"] = {"labels": ["a", "b", "c", "d"]}
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id, "--device"]
+    argv += ["cpu", "--n-outer", str(n_outer), "--n-inner", str(n_inner), "--chunk-size", "50"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+    return mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+
+
+def test_sweep_plot_builds_the_curve_from_runs_at_several_n_inner(tmp_path, monkeypatch):
+    """The sweep plot reads each run's eig_data and samples; the bias curve needs two n_inner."""
+    from bedcosmo.plotting import plot_nmc_sweep
+
+    small = _toy_run(tmp_path, monkeypatch, 200, 100)
+    large = _toy_run(tmp_path, monkeypatch, 200, 800)
+    fig = plot_nmc_sweep({"toy": [small, Path(large).parent]}, budget=200 * 800)
+    [ax] = fig.axes
+    # Dashed, dotted and solid curves, plus the minimum and the measured gaps.
+    assert len(ax.lines) >= 5
+    with pytest.raises(ValueError, match="two or more n_inner"):
+        plot_nmc_sweep({"toy": [small]}, budget=200 * 100)
+
+
+def test_budget_excludes_explicit_sample_sizes(monkeypatch):
+    from bedcosmo import nmc
+
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", "unused"]
+    monkeypatch.setattr("sys.argv", argv + ["--budget", "1e9", "--n-inner", "1000"])
+    with pytest.raises(ValueError, match="drop --n-outer/--n-inner"):
+        nmc.main()
