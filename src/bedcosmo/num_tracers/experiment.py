@@ -380,23 +380,23 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         )
         self._init_target_params(target_params)
 
-        # param_bijector is built unconditionally (DESI sampling consumes it
-        # even when transform_input is False). State resolution (explicit
-        # arg vs prior_flow_metadata fallback) lives in the helper.
-        self._init_param_bijector(bijector_state=bijector_state, always_build=True)
+        # The bijectors draw 1e7 prior samples each, so they are built only when
+        # transform_input uses them (NMC, grid and untransformed flows never do).
+        self._init_param_bijector(bijector_state=bijector_state)
 
         # If the main prior differs from the DESI prior, build a separate
         # bijector against the uniform DESI prior (not the prior_flow).
-        if self.prior.items() != self.desi_prior.items():
-            self.desi_bijector = Bijector(
-                self,
-                prior=self.desi_prior,
-                cdf_bins=5000,
-                cdf_samples=int(1e7),
-                use_prior_flow=False,
-            )
-        else:
-            self.desi_bijector = self.param_bijector
+        if self.transform_input:
+            if self.prior.items() != self.desi_prior.items():
+                self.desi_bijector = Bijector(
+                    self,
+                    prior=self.desi_prior,
+                    cdf_bins=5000,
+                    cdf_samples=int(1e7),
+                    use_prior_flow=False,
+                )
+            else:
+                self.desi_bijector = self.param_bijector
 
         self.observation_labels = ["y"]
 

@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.7.5] - 2026-12-11
+
+### Changed
+
+- `nmc` jobs and `num_tracers` experiments without `transform_input` no longer build the input-transform
+  bijectors, which drew 1e7 prior samples each and that nothing in those jobs used. Under a prior flow this
+  takes `nmc` start-up from about 70 s to about 13 s on an idle GPU (minutes on a busy one). `nmc` sets
+  `transform_input=False` whatever `train_args.yaml` says; its prior draws, and so its EIGs, are unchanged.
+
+### Removed
+
+- The `always_build` argument of `_init_param_bijector`: the bijector is built only when `transform_input` is set.
+
 ## [0.7.4] - 2026-12-10
 
 ### Fixed

@@ -455,16 +455,9 @@ class BaseExperiment(ABC):
         bijector_state=None,
         cdf_bins=5000,
         cdf_samples=int(1e7),
-        always_build=False,
     ):
         """
-        Build self.param_bijector.
-
-        By default this is gated on self.transform_input -- the bijector is
-        only constructed when the experiment actually uses parameter-space
-        transformations. Set always_build=True for experiments (e.g.
-        num_tracers) that need the bijector for non-transform consumers
-        (DESI sampling) regardless of transform_input.
+        Build self.param_bijector, only when self.transform_input is set.
 
         Resolution order for the loaded state:
             1. The `bijector_state` argument (e.g. resume training).
@@ -478,7 +471,7 @@ class BaseExperiment(ABC):
         mode to avoid re-running the expensive empirical-CDF sampling.
         """
         # 1. Build self.param_bijector if the current experiment uses transforms.
-        if always_build or getattr(self, "transform_input", False):
+        if getattr(self, "transform_input", False):
             source = "checkpoint"
             if bijector_state is None:
                 metadata = getattr(self, "prior_flow_metadata", None)

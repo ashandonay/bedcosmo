@@ -479,7 +479,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         bijector_state=None,
         cdf_bins=5000,
         cdf_samples=int(1e7),
-        always_build=False,
     ):
         """Load the NF bijector from the KDE artifact for empirical runs."""
         if self.internal_prior_transform:
@@ -496,7 +495,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             bijector_state=bijector_state,
             cdf_bins=cdf_bins,
             cdf_samples=cdf_samples,
-            always_build=always_build,
         )
 
     def _init_empirical_param_bijector(
