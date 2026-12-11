@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.7.3] - 2026-12-10
+
+### Changed
+
+- `compare_eig_by_design_dim(triangle=True)` no longer draws contour lines by default (`contour_step=0`).
+  `contour_step=None` draws them at an automatic spacing.
+
 ## [0.7.2] - 2026-12-10
 
 ### Added

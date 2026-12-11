@@ -5241,7 +5241,7 @@ class ComparisonPlotter(BasePlotter):
         shade_infeasible=True,
         cmap=None,
         color_limits=None,
-        contour_step=None,
+        contour_step=0,
         ncols=4,
         figsize=None,
         title=None,
@@ -5321,7 +5321,7 @@ class ComparisonPlotter(BasePlotter):
                 the pair panels' range, rounded out to whole contour steps. Values outside
                 given limits take the end color, and the color bar gets an arrow there.
             contour_step (float, optional): Spacing of the triangle's white contours, in y
-                units; 0 for none. Default: a round number giving at most 8.
+                units. Default 0: no contours. None picks a round number giving at most 8.
             ncols (int): Panels per row with ``triangle=False``.
 
         Returns:

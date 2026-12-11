@@ -2308,6 +2308,16 @@ class TestCompareEigByDesignDim:
         (bar,) = [ax for ax in axs[0, 0, 0].figure.axes if ax.get_ylabel().startswith("max EIG")]
         assert bar.get_yticks().tolist() == pytest.approx([-4, -2, 0])
 
+    @pytest.mark.parametrize("kwargs, drawn", [({}, False), ({"contour_step": None}, True),
+                                               ({"contour_step": 0.5}, True)])
+    def test_triangle_contours_are_opt_in(self, mock_scratch_env, tmp_path, kwargs, drawn):
+        a, _, _ = self._grid_run(tmp_path, "a")
+        with patch("matplotlib.axes.Axes.tricontour") as tricontour:
+            fig, _, _ = self._plot(tmp_path, [a], triangle=True, x="fraction", **kwargs)
+        assert tricontour.called == drawn
+        labels = [t.get_text() for t in fig.legends[0].get_texts()]
+        assert any(label.startswith("contours every") for label in labels) == drawn
+
     def test_triangle_leaves_off_grid_designs_out_of_the_average(self, mock_scratch_env, tmp_path):
         """An optimum added to the pool is starred but does not enter the averages."""
         a, _, _ = self._grid_run(tmp_path, "a", extra=[((0.52, 0.26, 0.22), 50.0)])
