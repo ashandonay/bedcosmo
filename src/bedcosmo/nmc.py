@@ -611,6 +611,9 @@ def main():
         args.n_outer = 2000 if args.n_outer is None else args.n_outer
         args.n_inner = 1_000_000 if args.n_inner is None else args.n_inner
     run_args = finalize_train_run_args(vars(args), config, unknown_argv=unknown)
+    # NMC scores the likelihood directly, so the flow's input transform (and the 1e7 prior
+    # draws that build it) is never used, whatever train_args.yaml sets.
+    run_args["transform_input"] = False
     device = run_args["device"]
     if device.startswith("cuda") and not torch.cuda.is_available():
         raise RuntimeError(

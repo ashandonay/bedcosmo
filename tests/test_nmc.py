@@ -408,6 +408,34 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     assert eig_data["optimized"]["score_n_inner"] == 400
 
 
+def test_nmc_builds_its_experiment_without_the_input_transform(tmp_path, monkeypatch):
+    """train_args.yaml turns transform_input on, but NMC never uses the flow's input transform."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+    seen = {}
+
+    def init_experiment(run, run_args, device):
+        seen["transform_input"] = run_args["transform_input"]
+        run_args["design_args"] = {"labels": ["a", "b", "c", "d"], "lower": 0.05}
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    argv = ["nmc", "--cosmo-model", "base", "--attach-run-id", run_id, "--transform-input"]
+    argv += ["--device", "cpu", "--n-outer", "20", "--n-inner", "100", "--chunk-size", "100"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+
+    assert seen == {"transform_input": False}
+    assert mlflow.get_run(run_id).data.params["transform_input"] == "False"
+
+
 def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
     """--budget runs a pilot, then the main pass at the chosen split, and records both."""
     import mlflow
