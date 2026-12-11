@@ -23,6 +23,7 @@ from bedcosmo.nmc import (
     nmc_allocation,
     nmc_eig,
     optimize_designs,
+    optimize_designs_stochastic,
     project_designs,
 )
 
@@ -307,6 +308,30 @@ DESIGN_ARGS = {
 }
 
 
+def test_stochastic_optimizer_finds_the_water_filling_allocation():
+    # As above, but with fresh, smaller draws every step: the averaged iterates still land on it.
+    optimum = torch.tensor([0.05, 0.35, 0.60], dtype=torch.float64)
+    starts = torch.tensor([[0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [1 / 3, 1 / 3, 1 / 3]])
+    torch.manual_seed(0)
+    designs, bound = optimize_designs_stochastic(
+        _allocation_likelihood,
+        _allocation_prior,
+        starts.double(),
+        LOWER,
+        UPPER,
+        1.0,
+        1.0,
+        n_outer=500,
+        n_inner=1000,
+        chunk_size=1000,
+        max_steps=150,
+    )
+    torch.testing.assert_close(designs, optimum.expand(3, 3), rtol=0, atol=0.01)
+    assert designs.sum(-1).sub(1).abs().max() < 1e-9
+    exact = 0.5 * torch.log1p(PRIOR_VAR * optimum).sum()
+    assert (bound - exact).abs().max() < 0.05
+
+
 def _provenance(tmp_path, **args):
     path = tmp_path / "design_provenance.json"
     path.write_text(json.dumps({"args": {**DESIGN_ARGS, **args}}))
@@ -478,6 +503,61 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
     assert [p.stem for p in Path(artifacts).glob("nmc_allocation_*.png")] == [
         eig_path.stem.replace("eig_data", "nmc_allocation")
     ]
+
+
+def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch):
+    """--budget with --optimize: the pool screen, the climb and the final scoring all use the
+    pilot's chosen n_outer and n_inner."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        run_args["design_args"] = {
+            "labels": ["a", "b", "c", "d"],
+            "lower": 0.05,
+            "upper": 1.0,
+            "sum_lower": 1.0,
+            "sum_upper": 1.0,
+        }
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    calls, climbs = [], []
+
+    def spy(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
+        calls.append((n_outer, n_inner))
+        return nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size)
+
+    optimize_designs = nmc.optimize_designs
+
+    def climb_spy(likelihood, sample_prior, starts, *region_and_sizes, **kwargs):
+        climbs.append(tuple(region_and_sizes[4:6]))
+        return optimize_designs(likelihood, sample_prior, starts, *region_and_sizes, **kwargs)
+
+    monkeypatch.setattr(nmc, "nmc_eig", spy)
+    monkeypatch.setattr(nmc, "optimize_designs", climb_spy)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id, "--device"]
+    argv += ["cpu", "--budget", "2e6", "--optimize", "--optimize-starts", "2"]
+    argv += ["--optimize-steps", "2"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+
+    artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+    [eig_path] = Path(artifacts).glob("eig_data_*.json")
+    eig_data = json.loads(eig_path.read_text())
+    budget = eig_data["budget"]
+    chosen = (budget["n_outer"], budget["n_inner"])
+    assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen]
+    assert climbs == [chosen]
+    assert eig_data["optimized"]["n_inner"] == budget["n_inner"]
+    assert eig_data["optimized"]["score_n_inner"] == budget["n_inner"]
 
 
 def _toy_run(tmp_path, monkeypatch, n_outer, n_inner):
