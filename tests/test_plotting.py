@@ -2244,6 +2244,111 @@ class TestCompareEigByDesignDim:
         with pytest.raises(ValueError, match="trend must be"):
             self._plot(tmp_path, runs, trend="mode")
 
+    def _grid_run(self, tmp_path, name="run", shift=0.0, extra=()):
+        """A 3-D simplex grid of step 0.25 (15 designs), EIG = 4 - 10 |d - (0.5, 0.25, 0.25)|^2
+        plus ``shift * A``, with off-grid ``extra`` {design: EIG} added to the pool."""
+        n = 4
+        designs = [[a / n, b / n, (n - a - b) / n] for a in range(n + 1) for b in range(n + 1 - a)]
+        eigs = [4 - 10 * ((a - 0.5) ** 2 + (b - 0.25) ** 2 + (c - 0.25) ** 2) + shift * a
+                for a, b, c in designs]
+        for design, eig in extra:
+            designs.append(list(design))
+            eigs.append(eig)
+        path = self._run(tmp_path, name, designs, eigs, nominal_eig=1.0, labels=("A", "B", "C"),
+                         nominal_design=(0.3, 0.3, 0.4))
+        return {"eig_kind": "variable", "eig_data_path": path, "label": name}, designs, eigs
+
+    def test_triangle_layout_and_statistic(self, mock_scratch_env, tmp_path):
+        """One triangle per run; pair dots at every pair, diagonal line through the statistic."""
+        a, designs, eigs = self._grid_run(tmp_path, "a")
+        b, _, _ = self._grid_run(tmp_path, "b", shift=1.0)
+        for trend, agg in (("mean", np.mean), ("max", np.max)):
+            fig, axs, best = self._plot(tmp_path, [a, b], triangle=True, trend=trend, y="raw",
+                                        x="fraction")
+            assert axs.shape == (2, 3, 3)
+            assert not axs[0, 0, 1].get_visible() and axs[0, 1, 0].get_visible()
+            (line,) = self._trend_lines(axs[0, 0, 0])
+            assert line.get_xdata().tolist() == pytest.approx([0, 0.25, 0.5, 0.75, 1])
+            expected = [agg([e for d, e in zip(designs, eigs) if d[0] == v])
+                        for v in (0, 0.25, 0.5, 0.75, 1)]
+            assert line.get_ydata().tolist() == pytest.approx(expected)
+            assert best[0]["design"] == [0.5, 0.25, 0.25] and best[0]["value"] == pytest.approx(4.0)
+            plt.close(fig)
+
+    def test_triangle_defaults_to_one_run(self, mock_scratch_env, tmp_path):
+        """Without ``runs`` only the plotter's first run is drawn, or the first two when paired;
+        two is the most a triangle compares."""
+        a, b = (self._grid_run(tmp_path, name)[0] for name in ("a", "b"))
+        paths = {"aaaaaaaa": a["eig_data_path"], "bbbbbbbb": b["eig_data_path"]}
+        resolve = ComparisonPlotter._resolve_eig_axis
+
+        def from_run_id(self, spec, axis_name="x"):
+            return resolve(self, {**spec, "eig_data_path": paths[spec["run_id"]]})
+
+        with patch.object(ComparisonPlotter, "_resolve_eig_axis", from_run_id):
+            _, axs, best = self._plot(tmp_path, None, triangle=True, x="fraction")
+            assert axs.shape == (1, 3, 3) and "aaaaaaaa" in best[0]["label"]
+            _, axs, best = self._plot(tmp_path, None, triangle=True, x="fraction", y="paired")
+            assert axs.shape == (1, 3, 3) and "bbbbbbbb" in best[0]["label"]
+            assert len(self._plot(tmp_path, None, x="fraction")[2]) == 2
+        with pytest.raises(ValueError, match="at most two"):
+            self._plot(tmp_path, [a, b, a], triangle=True, x="fraction")
+
+    def test_triangle_best_scale_and_color_options(self, mock_scratch_env, tmp_path):
+        """y='best' puts each run's best design at 0; color_limits and contour_step are used."""
+        a, _, eigs = self._grid_run(tmp_path, "a")
+        _, axs, best = self._plot(tmp_path, [a], triangle=True, y="best", x="fraction")
+        assert best[0]["value"] == 0.0
+        (bar,) = [ax for ax in axs[0, 0, 0].figure.axes if ax.get_ylabel().startswith("mean EIG")]
+        lo, hi = bar.get_ylim()
+        assert hi == pytest.approx(0.0) and lo <= min(eigs) - 4.0 + 1e-9
+        assert self._trend_lines(axs[0, 0, 0]) == []
+        _, axs, _ = self._plot(tmp_path, [a], triangle=True, y="best", x="fraction", trend="max",
+                               color_limits=(-4, 0), contour_step=2)
+        (bar,) = [ax for ax in axs[0, 0, 0].figure.axes if ax.get_ylabel().startswith("max EIG")]
+        assert bar.get_yticks().tolist() == pytest.approx([-4, -2, 0])
+
+    def test_triangle_leaves_off_grid_designs_out_of_the_average(self, mock_scratch_env, tmp_path):
+        """An optimum added to the pool is starred but does not enter the averages."""
+        a, _, _ = self._grid_run(tmp_path, "a", extra=[((0.52, 0.26, 0.22), 50.0)])
+        _, axs, best = self._plot(tmp_path, [a], triangle=True, trend="mean", y="raw", x="fraction")
+        assert best[0]["value"] == pytest.approx(50.0)
+        (line,) = self._trend_lines(axs[0, 0, 0])
+        assert len(line.get_xdata()) == 5 and max(line.get_ydata()) < 4.0
+
+    def test_triangle_paired_marks_both_best_designs(self, mock_scratch_env, tmp_path):
+        a, _, _ = self._grid_run(tmp_path, "a")
+        b, _, _ = self._grid_run(tmp_path, "b", shift=20.0)
+        _, axs, _ = self._plot(tmp_path, [a, b], triangle=True, trend="mean", y="paired",
+                               x="fraction")
+        assert axs.shape == (1, 3, 3)
+        stars = {float(line.get_xdata()[0]) for line in axs[0, 1, 0].lines
+                 if line.get_marker() == "*"}
+        assert stars == {0.5, 1.0}
+        (line,) = self._trend_lines(axs[0, 0, 0])
+        assert line.get_ydata().tolist() == pytest.approx([0, 5, 10, 15, 20])
+
+    def test_max_gap_drops_blown_up_draws(self, mock_scratch_env, tmp_path):
+        """One draw with a huge NMC - PCE gap is dropped and every EIG recomputed."""
+        path = self._run(tmp_path, "run", [[0.4, 0.6], [0.6, 0.4]], [251.5, 252.5],
+                         nominal_eig=251.5, nominal_design=(0.4, 0.6))
+        data = json.loads(open(path).read())
+        data["nominal_index"] = 0
+        with open(path, "w") as f:
+            json.dump(data, f)
+        lower = np.array([[1.0, 2.0], [2.0, 3.0], [1.0, 2.0], [2.0, 3.0]])
+        upper = lower.copy()
+        upper[3] += 2000.0
+        runs = [{"eig_kind": "variable", "eig_data_path": path}]
+        with pytest.raises(ValueError, match="nmc run"):
+            self._plot(tmp_path, runs, max_gap=100)
+        np.savez(os.path.join(os.path.dirname(path), "nmc_samples_20260101_1200.npz"),
+                 lower=lower, upper=upper)
+        _, _, best = self._plot(tmp_path, runs, y="raw", max_gap=100)
+        assert best[0]["value"] == pytest.approx(7 / 3)
+        _, _, best = self._plot(tmp_path, runs, max_gap=100)
+        assert best[0]["value"] == pytest.approx(1.0)
+
     @staticmethod
     def _shaded(ax):
         """x extents of the infeasible-region spans on an axis."""

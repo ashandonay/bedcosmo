@@ -6,6 +6,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.7.2] - 2026-12-10
+
+### Added
+
+- `ComparisonPlotter.compare_eig_by_design_dim(triangle=True)`: panels for every pair of design dimensions below
+  the one-dimension plots, for one run or two side by side on a shared color scale. The pair panels average the EIG (or take
+  its median or best, with `trend`) over the designs sharing that pair of values. `cmap`, `color_limits` and
+  `contour_step` set the colors. It needs a grid pool; off-grid designs such as an added optimum are marked but
+  not averaged in.
+- `compare_eig_by_design_dim` options for both layouts: `y="best"` (EIG minus each run's best), `trend="max"`, and
+  `max_gap`, which drops an nmc run's outer draws with a blown-up NMC − PCE gap before averaging.
+
+### Fixed
+
+- `nmc` runs out of GPU memory when the covariance depends on cosmology and n_outer is large: it
+  kept every outer draw's Cholesky factors for every design on the GPU (ShapeFit, 121 designs:
+  out of memory above ~15k outer draws on 24 GB, while `--budget 2e9` chose 46k for
+  `base_w_wa`). The outer draws now run in blocks of at most `_OUTER_BLOCK_ELEMENTS` likelihood
+  elements, each against every inner chunk, so memory no longer grows with n_outer. Results are
+  unchanged; with a cosmology-dependent covariance the inner chunks are evaluated once per block.
+- `nmc` with a fixed covariance copied the Cholesky factors for every outer draw when adding the
+  noise (24 GB for ShapeFit at 46k outer draws and 123 designs); it no longer does.
+- `compare_eig_by_design_dim` drew its legend over `title`; the legend is now below the panels.
+
 ## [0.7.1] - 2026-12-10
 
 ### Changed
