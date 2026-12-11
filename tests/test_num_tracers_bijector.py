@@ -1,6 +1,5 @@
 """NumTracers builds its input bijectors (1e7 prior draws each) only when transform_input uses them."""
 
-import pytest
 import torch
 
 import bedcosmo.base
@@ -35,7 +34,6 @@ def test_untransformed_experiment_draws_no_bijector_samples(monkeypatch):
     assert torch.isfinite(mean).all() and torch.isfinite(cov).all()
 
 
-@pytest.mark.slow
 def test_transformed_experiment_round_trips_through_its_bijector():
     exp = _make_exp(transform_input=True)
     params = exp.sample_parameters((1000,))
