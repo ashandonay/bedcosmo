@@ -6,9 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.7.1] - 2026-12-10
+## [0.7.2] - 2026-12-10
 
 ### Fixed
+
 - `nmc` runs out of GPU memory when the covariance depends on cosmology and n_outer is large: it
   kept every outer draw's Cholesky factors for every design on the GPU (ShapeFit, 121 designs:
   out of memory above ~15k outer draws on 24 GB, while `--budget 2e9` chose 46k for
@@ -17,6 +18,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   unchanged; with a cosmology-dependent covariance the inner chunks are evaluated once per block.
 - `nmc` with a fixed covariance copied the Cholesky factors for every outer draw when adding the
   noise (24 GB for ShapeFit at 46k outer draws and 123 designs); it no longer does.
+
+## [0.7.1] - 2026-12-10
+
+### Changed
+
+- The ShapeFit `base` emulator paths in `experiments/num_tracers/emulators.yaml` move from `mean/v7` and
+  `covar/v7` to `mean/v3` and `covar/v3`. The networks are the same files: tracer-forecast-emulator's
+  ShapeFit `base` datasets were renumbered to match `base_w_wa` (v1 uniform prior box, v2 tempered prior,
+  v3 the two combined). Results do not change.
 
 ## [0.7.0] - 2026-12-10
 
