@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `nmc --budget` now combines with `--optimize`. The pilot chooses n_outer and n_inner, and the pool
   screen, the climb and the final scoring all use them; `--optimize-n-inner` still overrides the
   inner draws of the screen and the climb (logged as `chosen_optimize_n_inner` when chosen).
+- `nmc --optimize-method stochastic`: climbs on fresh draws every step (projected Adam on the
+  gradient's feasible part, step `--optimize-lr`) and returns the average of the second half's
+  iterates, instead of fitting one draw of theta and noise. `eig_data`'s `optimized` block records
+  `method` and `steps`.
 
 ### Changed
 

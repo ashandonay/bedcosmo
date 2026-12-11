@@ -23,6 +23,7 @@ from bedcosmo.nmc import (
     nmc_allocation,
     nmc_eig,
     optimize_designs,
+    optimize_designs_stochastic,
     project_designs,
 )
 
@@ -305,6 +306,30 @@ DESIGN_ARGS = {
     "sum_lower": 1.0,
     "sum_upper": None,
 }
+
+
+def test_stochastic_optimizer_finds_the_water_filling_allocation():
+    # As above, but with fresh, smaller draws every step: the averaged iterates still land on it.
+    optimum = torch.tensor([0.05, 0.35, 0.60], dtype=torch.float64)
+    starts = torch.tensor([[0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [1 / 3, 1 / 3, 1 / 3]])
+    torch.manual_seed(0)
+    designs, bound = optimize_designs_stochastic(
+        _allocation_likelihood,
+        _allocation_prior,
+        starts.double(),
+        LOWER,
+        UPPER,
+        1.0,
+        1.0,
+        n_outer=500,
+        n_inner=1000,
+        chunk_size=1000,
+        max_steps=150,
+    )
+    torch.testing.assert_close(designs, optimum.expand(3, 3), rtol=0, atol=0.01)
+    assert designs.sum(-1).sub(1).abs().max() < 1e-9
+    exact = 0.5 * torch.log1p(PRIOR_VAR * optimum).sum()
+    assert (bound - exact).abs().max() < 0.05
 
 
 def _provenance(tmp_path, **args):
