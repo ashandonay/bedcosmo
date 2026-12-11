@@ -15,6 +15,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `base_w_wa`). The outer draws now run in blocks of at most `_OUTER_BLOCK_ELEMENTS` likelihood
   elements, each against every inner chunk, so memory no longer grows with n_outer. Results are
   unchanged; with a cosmology-dependent covariance the inner chunks are evaluated once per block.
+- `nmc` with a fixed covariance copied the Cholesky factors for every outer draw when adding the
+  noise (24 GB for ShapeFit at 46k outer draws and 123 designs); it no longer does.
 
 ## [0.7.0] - 2026-12-10
 

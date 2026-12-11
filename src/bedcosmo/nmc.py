@@ -218,7 +218,13 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
         fixed = batch > 1 and all(L.shape[0] == 1 for _, L in parts)
         L_0 = parts[0][1] if fixed else torch.cat([L for _, L in parts])
         eps_b = eps[b : b + block]
-        y = mean_0 + (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1)
+        if L_0.shape[0] == 1:
+            # matmul over a broadcast outer axis would copy the factors for every outer draw;
+            # this gives (D, n_b, n_data), transposed to (n_b, D, n_data).
+            noise = (eps_b[:, 0] @ L_0[0].mT).transpose(0, 1)
+        else:
+            noise = (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1)
+        y = mean_0 + noise
         log_lik_0 = -0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0)  # (n_b, D)
         blocks.append(_inner_terms(draw, y, log_lik_0, inner, snapshots))
     upper_by_n_inner = {m: torch.cat([u[m] for _, _, u, _ in blocks]) for m in blocks[0][2]}
