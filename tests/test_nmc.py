@@ -480,6 +480,61 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
     ]
 
 
+def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch):
+    """--budget with --optimize: the pool screen, the climb and the final scoring all use the
+    pilot's chosen n_outer and n_inner."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        run_args["design_args"] = {
+            "labels": ["a", "b", "c", "d"],
+            "lower": 0.05,
+            "upper": 1.0,
+            "sum_lower": 1.0,
+            "sum_upper": 1.0,
+        }
+        return _AllocationExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    calls, climbs = [], []
+
+    def spy(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
+        calls.append((n_outer, n_inner))
+        return nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size)
+
+    optimize_designs = nmc.optimize_designs
+
+    def climb_spy(likelihood, sample_prior, starts, *region_and_sizes, **kwargs):
+        climbs.append(tuple(region_and_sizes[4:6]))
+        return optimize_designs(likelihood, sample_prior, starts, *region_and_sizes, **kwargs)
+
+    monkeypatch.setattr(nmc, "nmc_eig", spy)
+    monkeypatch.setattr(nmc, "optimize_designs", climb_spy)
+    argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id, "--device"]
+    argv += ["cpu", "--budget", "2e6", "--optimize", "--optimize-starts", "2"]
+    argv += ["--optimize-steps", "2"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+
+    artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+    [eig_path] = Path(artifacts).glob("eig_data_*.json")
+    eig_data = json.loads(eig_path.read_text())
+    budget = eig_data["budget"]
+    chosen = (budget["n_outer"], budget["n_inner"])
+    assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen]
+    assert climbs == [chosen]
+    assert eig_data["optimized"]["n_inner"] == budget["n_inner"]
+    assert eig_data["optimized"]["score_n_inner"] == budget["n_inner"]
+
+
 def _toy_run(tmp_path, monkeypatch, n_outer, n_inner):
     """One nmc job on the allocation model; returns its artifacts directory."""
     import mlflow

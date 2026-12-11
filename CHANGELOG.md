@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.8.0] - 2026-12-11
+
+### Added
+
+- `nmc --budget` now combines with `--optimize`. The pilot chooses n_outer and n_inner, and the pool
+  screen, the climb and the final scoring all use them; `--optimize-n-inner` still overrides the
+  inner draws of the screen and the climb (logged as `chosen_optimize_n_inner` when chosen).
+
+### Changed
+
+- `--optimize-n-inner` defaults to the chosen n_inner under `--budget` (still 100000 without it).
+
 ## [0.7.5] - 2026-12-11
 
 ### Changed

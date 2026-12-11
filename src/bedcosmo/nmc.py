@@ -54,7 +54,9 @@ Design optimization (``--optimize``, ``optimize_designs``): with the draws fixed
 bound is a deterministic, differentiable function of the design; projected gradient ascent climbs
 it from the best pool designs inside design_args' box and sum bounds (``design_region``,
 ``project_designs``), and the result is scored again on fresh draws, since the optimization's own
-draws flatter it.
+draws flatter it. With ``--budget`` too, the pool screen, the climb and the final scoring all use
+the chosen N* and (unless ``--optimize-n-inner`` is given) M*; the budget sets that split, not the
+job's total cost.
 
 Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_avg``,
 ``eigs_std``, ``eigs_lower``, ``eigs_upper`` under ``step_0``, plus ``allocation``, ``budget`` and
@@ -584,7 +586,7 @@ def main():
         action="store_true",
         help="Screen the pool with --optimize-n-inner inner draws, climb the PCE bound from its "
         "best designs over design_args' lower/upper/sum bounds, and score the optimum and its "
-        "starts on fresh draws with --n-inner",
+        "starts on fresh draws with --n-inner. With --budget, every stage uses the chosen n_outer",
     )
     parser.add_argument(
         "--optimize-starts", type=int, default=5, help="Best pool designs to start from"
@@ -592,9 +594,9 @@ def main():
     parser.add_argument(
         "--optimize-n-inner",
         type=int,
-        default=100_000,
+        default=None,
         help="Inner draws for the pool screen and while optimizing (the final scoring uses "
-        "--n-inner)",
+        "--n-inner); default 100000, or the chosen n_inner with --budget",
     )
     parser.add_argument(
         "--optimize-steps", type=int, default=100, help="Maximum ascent steps per start"
@@ -605,11 +607,11 @@ def main():
     args, unknown = parser.parse_known_args()
     if args.budget is not None and (args.n_outer is not None or args.n_inner is not None):
         raise ValueError("--budget chooses n_outer and n_inner; drop --n-outer/--n-inner")
-    if args.budget is not None and args.optimize:
-        raise ValueError("--budget does not combine with --optimize")
     if args.budget is None:
         args.n_outer = 2000 if args.n_outer is None else args.n_outer
         args.n_inner = 1_000_000 if args.n_inner is None else args.n_inner
+        if args.optimize_n_inner is None:
+            args.optimize_n_inner = 100_000
     run_args = finalize_train_run_args(vars(args), config, unknown_argv=unknown)
     # NMC scores the likelihood directly, so the flow's input transform (and the 1e7 prior
     # draws that build it) is never used, whatever train_args.yaml sets.
@@ -654,6 +656,10 @@ def main():
             args.chunk_size = budget["chunk_size"]
             budget["pilot"] = _allocation_in_bits(budget["pilot"])
             mlflow.log_params({"chosen_n_outer": args.n_outer, "chosen_n_inner": args.n_inner})
+            if args.optimize and args.optimize_n_inner is None:
+                # The screen, the climb and the final scoring all run at the chosen split.
+                args.optimize_n_inner = args.n_inner
+                mlflow.log_param("chosen_optimize_n_inner", args.optimize_n_inner)
             p = budget["pilot"]
             print(
                 f"Pilot ({budget['pilot_n_outer']} x {budget['pilot_n_inner']}): sigma "
