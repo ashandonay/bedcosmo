@@ -41,6 +41,7 @@ from matplotlib.patches import Patch, Rectangle
 from scipy.spatial import ConvexHull
 from scipy.interpolate import griddata
 import matplotlib.colors
+import matplotlib.tri
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
 import warnings
 from datetime import datetime
@@ -500,6 +501,10 @@ def _shade_outside(ax, lo, hi, color="0.88"):
     ax.set_xlim(x0, x1)
 
 
+# Statistics of the EIG over the designs that share a value (or a pair of values).
+_EIG_STATS = {"mean": np.mean, "median": np.median, "max": np.max}
+
+
 def _eig_trend(x, values, stat="median", min_per_group=2, n_bins=8):
     """``(x, stat of values)`` per group of designs along one design dimension.
 
@@ -508,7 +513,7 @@ def _eig_trend(x, values, stat="median", min_per_group=2, n_bins=8):
     random pool), the designs are split into ``n_bins`` equal-count quantile bins instead,
     each placed at its median x. Returns empty arrays when neither gives 2 points.
     """
-    agg = np.median if stat == "median" else np.mean
+    agg = _EIG_STATS[stat]
     x = np.asarray(x, dtype=float)
     values = np.asarray(values, dtype=float)
     keys = np.array([float(f"{v:.6g}") for v in x])
@@ -523,6 +528,50 @@ def _eig_trend(x, values, stat="median", min_per_group=2, n_bins=8):
     groups = [g for g in np.array_split(order, n_bins) if len(g)]
     return (np.array([np.median(x[g]) for g in groups]),
             np.array([agg(values[g]) for g in groups]))
+
+
+def _on_grid(designs):
+    """Mask of the designs that lie on the pool's grid, or None for a pool without one.
+
+    A design added to a grid pool (the nominal, an optimizer's result) has values no other
+    design shares in two or more dimensions; a grid's own corner has at most one. When most
+    designs are like that, the pool is not a grid.
+    """
+    alone = np.zeros(len(designs), dtype=int)
+    for column in designs.T:
+        _, inverse, counts = np.unique(
+            [float(f"{v:.6g}") for v in column], return_inverse=True, return_counts=True)
+        alone += counts[inverse] == 1
+    mask = alone < 2
+    return mask if mask.mean() > 0.5 else None
+
+
+def _eig_by_pair(points, values, stat):
+    """``(unique points, stat of values)`` over the designs sharing a pair of design values."""
+    keys = np.array([[float(f"{v:.6g}") for v in row] for row in points])
+    pairs, inverse = np.unique(keys, axis=0, return_inverse=True)
+    inverse = inverse.ravel()
+    return pairs, np.array([_EIG_STATS[stat](values[inverse == g]) for g in range(len(pairs))])
+
+
+def _drop_nmc_outliers(axis, max_gap):
+    """``axis`` (from ``_resolve_eig_axis``) with its EIGs recomputed without the outer draws whose
+    pool-mean NMC - PCE gap exceeds ``max_gap`` bits."""
+    stamp = os.path.basename(axis["eig_data_path"])[len("eig_data_"):-len(".json")]
+    path = os.path.join(axis["artifacts_dir"], f"nmc_samples_{stamp}.npz")
+    if axis["eig_kind"] != "variable" or not os.path.exists(path):
+        raise ValueError(f"{axis['label']}: max_gap needs the joint EIG of an nmc run ({path})")
+    with np.load(path) as samples:
+        lower, upper = samples["lower"], samples["upper"]  # (n_outer, D), bits
+    keep = (upper - lower).mean(1) <= max_gap
+    print(f"{axis['label']}: dropped {int((~keep).sum())} of {len(keep)} outer draws "
+          f"(NMC - PCE gap > {max_gap:g} bits)")
+    mid = 0.5 * (lower + upper)[keep]
+    with open(axis["eig_data_path"]) as f:
+        nominal_index = json.load(f)["nominal_index"]
+    eigs = mid.mean(0)
+    return {**axis, "eigs": eigs, "eigs_std": mid.std(0) / np.sqrt(len(mid)),
+            "nominal_eig": None if nominal_index is None else float(eigs[nominal_index])}
 
 
 # ============================================================================
@@ -5179,6 +5228,7 @@ class ComparisonPlotter(BasePlotter):
         runs=None,
         x="relative",
         y="difference",
+        triangle=False,
         design_labels=None,
         colors=None,
         show_errorbars=True,
@@ -5187,7 +5237,11 @@ class ComparisonPlotter(BasePlotter):
         show_target_limits=True,
         dataset=None,
         trend=None,
+        max_gap=None,
         shade_infeasible=True,
+        cmap=None,
+        color_limits=None,
+        contour_step=None,
         ncols=4,
         figsize=None,
         title=None,
@@ -5195,7 +5249,15 @@ class ComparisonPlotter(BasePlotter):
         save_dir=None,
         dpi=400,
     ):
-        """Per-design EIG against each design dimension, one panel per dimension.
+        """Per-design EIG against each design dimension, one panel per dimension, or
+        (``triangle=True``) against every pair of dimensions too.
+
+        The triangle shows one run; pass two ``runs`` to compare them side by side on one
+        color scale. Its diagonal is the one-dimension plot; the panel below it at row i, column j is colored by
+        the ``trend`` statistic of the EIG over the designs sharing that pair of values,
+        interpolated linearly between the pairs (dots). It needs a grid pool: in a random one
+        hardly any designs share a pair, so the color is that of single designs. Designs
+        off the grid (the nominal, an optimum added to the pool) are marked but not averaged in.
 
         Unlike :meth:`compare_eig_correlation`, the runs need not share a design pool:
         each run's designs are scattered at their own coordinates, so pools of different
@@ -5205,23 +5267,29 @@ class ComparisonPlotter(BasePlotter):
         Args:
             runs (list, optional): Axis dicts as in :meth:`compare_eig_correlation`
                 (``eig_kind``, ``subset``, ``run_id``, ``eig_data_path``, ``eval_step``,
-                ``label``). Default: the joint EIG of every run in ``run_ids``.
+                ``label``). Default: the joint EIG of every run in ``run_ids``, or with
+                ``triangle=True`` of the first one (the first two for ``y="paired"``).
             x (str): ``"relative"`` plots each design dimension divided by the run's own
                 ``nominal_design`` (for num_tracers, fibers relative to the nominal
                 survey), which stays comparable across runs whose fractions divide
                 different budgets. ``"fraction"`` plots the design values as stored.
             y (str): ``"difference"`` plots ``EIG - EIG_nominal`` in bits, ``"percent"``
                 plots ``100 * (EIG - EIG_nominal) / EIG_nominal``, both against each run's
-                own nominal EIG; ``"raw"`` plots EIG. ``"paired"`` plots, for every run after
+                own nominal EIG; ``"best"`` plots ``EIG - max(EIG)`` against each run's own best
+                design; ``"raw"`` plots EIG. ``"paired"`` plots, for every run after
                 the first, ``EIG - EIG_ref`` in bits on each design, where ``EIG_ref`` is the
                 first run's EIG at the same design (the first run is the reference and is
                 not drawn itself); every such run's designs must be in the reference's pool.
-                Error bars add the two runs' stds in quadrature.
+                Error bars add the two runs' stds in quadrature. With ``triangle=True`` the
+                reference's best design is marked too (gray ★).
+            triangle (bool): Add the panels for every pair of dimensions. Draws one run, or at
+                most two.
             design_labels (list, optional): One name per design dimension, used as the
                 panel titles. Default: resolved from the runs (eig_data metadata, then
                 ``design_args.yaml`` ``labels``).
             show_nominal (bool): Dotted line at the nominal design (1 when
-                ``x="relative"``, else the first run's ``nominal_design``).
+                ``x="relative"``, else the first run's ``nominal_design``); in a triangle, a
+                white diamond at each run's own.
             show_target_limits (bool): Dashed line where every target of a class is
                 observed: per class, summed ``targets`` over summed ``comp * targets`` in the
                 dataset's ``desi_tracers.csv``. Panels whose label is not a class there get
@@ -5229,41 +5297,59 @@ class ComparisonPlotter(BasePlotter):
             dataset (str, optional): The DESI dataset for ``show_target_limits``. Default:
                 the first run's ``dataset`` parameter.
             alpha (float): Opacity of the design markers (and their error bars).
-            trend (str or None): ``"median"`` or ``"mean"`` draws a line per run through
-                that statistic of the designs at each value of the dimension; ``None``
-                (default) draws none. Designs sharing a value (a grid pool) are grouped by
-                it; a pool with too few repeated values is grouped into quantile bins
-                instead (:func:`_eig_trend`). Each point averages over whatever the other
-                dimensions do at that value, so it mixes their effects; for one
-                dimension's own effect see :meth:`compare_eig_response_traces`.
+            trend (str or None): ``"mean"``, ``"median"`` or ``"max"`` (the best design) draws a
+                line per run through that statistic of the designs at each value of the
+                dimension, and colors a triangle's pair panels by it; ``None`` (default)
+                draws no line and colors the pair panels by the mean. Designs sharing a value
+                (a grid pool) are grouped by it; a pool with too few repeated values is
+                grouped into quantile bins instead (:func:`_eig_trend`). Each point covers
+                whatever the other dimensions do at that value, so it mixes their effects; for
+                one dimension's own effect see :meth:`compare_eig_response_traces`.
             shade_infeasible (bool): Gray out x values no design can take. Only for
                 mixture pools (every design sums to the same total T), where each
                 dimension lies in [0, T], or [0, T / nominal] for ``x="relative"``
-                (:func:`_feasible_range`).
+                (:func:`_feasible_range`). Ignored with ``triangle=True``, whose axes span
+                the designs.
+            max_gap (float, optional): For nmc runs, drop the outer draws whose pool-mean
+                NMC - PCE gap exceeds this many bits and recompute the EIGs from the rest: a
+                single draw where the likelihood breaks down can dominate every average.
             colors (list, optional): One color per drawn run (with ``y="paired"``, the
                 runs after the reference).
+            cmap (str, optional): Triangle colormap. Default ``"viridis"``, or ``"RdBu_r"``
+                centered on 0 when the colors take both signs.
+            color_limits (tuple, optional): Triangle ``(min, max)`` color, in y units. Default:
+                the pair panels' range, rounded out to whole contour steps. Values outside
+                given limits take the end color, and the color bar gets an arrow there.
+            contour_step (float, optional): Spacing of the triangle's white contours, in y
+                units; 0 for none. Default: a round number giving at most 8.
+            ncols (int): Panels per row with ``triangle=False``.
 
         Returns:
-            tuple: ``(fig, axes, best)``; ``best`` has one dict per drawn run with
+            tuple: ``(fig, axes, best)``; ``axes`` is (rows, ncols), or with ``triangle=True``
+            (drawn runs, n_dim, n_dim); ``best`` has one dict per drawn run with
             ``label``, ``design`` (as stored) and ``value`` (on the plotted y scale) of its
             highest-EIG design.
         """
         if x not in ("relative", "fraction"):
             raise ValueError(f"x must be 'relative' or 'fraction'; got {x!r}")
-        if y not in ("difference", "percent", "raw", "paired"):
-            raise ValueError(
-                f"y must be 'difference', 'percent', 'raw' or 'paired'; got {y!r}")
-        if trend not in ("median", "mean", None):
-            raise ValueError(f"trend must be 'median', 'mean' or None; got {trend!r}")
+        if y not in ("difference", "percent", "best", "raw", "paired"):
+            raise ValueError("y must be 'difference', 'percent', 'best', 'raw' or 'paired'; "
+                             f"got {y!r}")
+        if trend is not None and trend not in _EIG_STATS:
+            raise ValueError(f"trend must be one of {list(_EIG_STATS)} or None; got {trend!r}")
         run_ids = self.run_ids or []
         if runs is None:
             if not run_ids:
                 raise ValueError("runs is required unless the plotter has run_ids")
+            if triangle:
+                run_ids = run_ids[:2 if y == "paired" else 1]
             runs = [{**self._default_eig_axis_spec(), "run_id": rid} for rid in run_ids]
         elif isinstance(runs, dict):
             runs = [runs]
         axes_data = [self._resolve_eig_axis(spec, axis_name=f"runs[{k}]")
                      for k, spec in enumerate(runs)]
+        if max_gap is not None:
+            axes_data = [_drop_nmc_outliers(axis, max_gap) for axis in axes_data]
         n_dims = {a["designs"].shape[1] for a in axes_data}
         if len(n_dims) != 1:
             raise ValueError(f"runs have different design dimensions: {sorted(n_dims)}")
@@ -5274,6 +5360,8 @@ class ComparisonPlotter(BasePlotter):
             reference, drawn = axes_data[0], axes_data[1:]
         else:
             reference, drawn = None, axes_data
+        if triangle and len(drawn) > 2:
+            raise ValueError(f"triangle=True compares at most two runs, got {len(drawn)}")
         if colors is not None and len(colors) != len(drawn):
             raise ValueError(f"colors has {len(colors)} entries for {len(drawn)} drawn runs")
         labels = self._resolve_design_labels(
@@ -5299,6 +5387,8 @@ class ComparisonPlotter(BasePlotter):
         def y_values(axis):
             if y == "raw":
                 return axis["eigs"], axis["eigs_std"]
+            if y == "best":
+                return axis["eigs"] - axis["eigs"].max(), axis["eigs_std"]
             if y == "paired":
                 # (n_designs, n_ref_designs) match matrix -> reference index of each design
                 same = np.all(np.isclose(axis["designs"][:, None, :],
@@ -5326,21 +5416,53 @@ class ComparisonPlotter(BasePlotter):
         limits = self._target_limits(labels, axes_data, dataset) if show_target_limits else None
         if limits is not None and x == "fraction":
             limits = None if first_nominal is None else limits * first_nominal
-        feasible = _feasible_range(axes_data[0]["designs"]) if shade_infeasible else None
-
-        ncols = min(ncols, n_dim)
-        nrows = int(np.ceil(n_dim / ncols))
-        if figsize is None:
-            figsize = (4.2 * ncols, 3.6 * nrows + 0.6)
-        fig, axs = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False, sharey=True,
-                                layout="constrained")
         cycle = plt.rcParams["axes.prop_cycle"].by_key()["color"]
         series = []
         for k, axis in enumerate(drawn):
             vals, std = y_values(axis)
             color = colors[k] if colors is not None else cycle[k % len(cycle)]
             series.append((axis, x_values(axis), vals, std, color, int(np.argmax(axis["eigs"]))))
+        y_label = {"difference": "EIG − nominal EIG [bits]", "percent": "EIG vs nominal [%]",
+                   "best": "EIG − best EIG [bits]", "raw": "EIG [bits]",
+                   "paired": reference and f"EIG − EIG ({reference['label']}) [bits]"}[y]
 
+        if triangle:
+            fig, axs = self._plot_eig_triangle(
+                series, labels, y_label, trend, reference,
+                [nominal_design_of(axis) for axis in drawn] if show_nominal else None,
+                limits, x, show_errorbars, alpha, cmap, color_limits, contour_step,
+                figsize)
+        else:
+            fig, axs = self._plot_eig_panels(
+                series, labels, y_label, trend,
+                (np.ones(n_dim) if x == "relative" else first_nominal) if show_nominal else None,
+                limits, x, show_errorbars, alpha, y != "raw",
+                _feasible_range(axes_data[0]["designs"]) if shade_infeasible else None,
+                first_nominal, ncols, figsize)
+        if title is not None:
+            fig.suptitle(title, fontsize=11)
+
+        if filename is None:
+            filename = "compare_eig_by_design_dim"
+        _, experiment_id, _ = self._get_run_data_list(parse_params=False)
+        if save_dir is None and experiment_id is not None:
+            save_dir = self.get_save_dir(experiment_id=experiment_id, subdir="plots")
+        self.save_figure(fig, filename=filename, save_dir=save_dir, dpi=dpi)
+        best = [{"label": axis["label"], "design": axis["designs"][b].tolist(),
+                 "value": float(vals[b])} for axis, _, vals, _, _, b in series]
+        return fig, axs, best
+
+    @staticmethod
+    def _plot_eig_panels(series, labels, y_label, trend, nominal, limits, x, show_errorbars,
+                         alpha, zero_line, feasible, first_nominal, ncols, figsize):
+        """``compare_eig_by_design_dim`` with one panel per dimension and every run in each."""
+        n_dim = len(labels)
+        ncols = min(ncols, n_dim)
+        nrows = int(np.ceil(n_dim / ncols))
+        if figsize is None:
+            figsize = (4.2 * ncols, 3.6 * nrows + 0.6)
+        fig, axs = plt.subplots(nrows, ncols, figsize=figsize, squeeze=False, sharey=True,
+                                layout="constrained")
         for j, ax in enumerate(axs.flat):
             if j >= n_dim:
                 ax.set_visible(False)
@@ -5358,14 +5480,12 @@ class ComparisonPlotter(BasePlotter):
                     tx, ty = _eig_trend(xs[:, j], vals, trend)
                     if len(tx) >= 2:
                         ax.plot(tx, ty, ls="-", lw=2.0, color=color, zorder=3, gid="trend")
-            if show_nominal:
-                at = 1.0 if x == "relative" else (None if first_nominal is None else first_nominal[j])
-                if at is not None:
-                    ax.axvline(at, color="0.2", ls=":", lw=1.1, zorder=1, label="nominal")
+            if nominal is not None:
+                ax.axvline(nominal[j], color="0.2", ls=":", lw=1.1, zorder=1, label="nominal")
             if limits is not None and np.isfinite(limits[j]):
                 ax.axvline(limits[j], color="tab:red", ls="--", lw=1.1, zorder=1,
                            label="all targets observed")
-            if y != "raw":
+            if zero_line:
                 ax.axhline(0, color="0.75", lw=0.8, zorder=0)
             if feasible is not None:
                 scale = 1.0 if x == "fraction" else (
@@ -5375,9 +5495,7 @@ class ComparisonPlotter(BasePlotter):
             ax.set_title(labels[j])
             ax.set_xlabel("design / nominal" if x == "relative" else "design fraction")
             if j % ncols == 0:
-                ax.set_ylabel(f"EIG − EIG ({reference['label']}) [bits]" if y == "paired" else
-                              {"difference": "EIG − nominal EIG [bits]",
-                               "percent": "EIG vs nominal [%]", "raw": "EIG [bits]"}[y])
+                ax.set_ylabel(y_label)
             ax.grid(color="0.93")
             ax.set_axisbelow(True)
 
@@ -5392,20 +5510,169 @@ class ComparisonPlotter(BasePlotter):
         if trend is not None:
             handles.append(Line2D([], [], ls="-", lw=2.0, color="0.45"))
             legend_labels.append(f"{trend} over designs at each value")
-        fig.legend(handles, legend_labels, loc="outside upper center",
+        fig.legend(handles, legend_labels, loc="outside lower center",
                    ncol=min(len(handles), 6), fontsize=9, frameon=False)
-        if title is not None:
-            fig.suptitle(title, fontsize=11)
+        return fig, axs
 
-        if filename is None:
-            filename = "compare_eig_by_design_dim"
-        _, experiment_id, _ = self._get_run_data_list(parse_params=False)
-        if save_dir is None and experiment_id is not None:
-            save_dir = self.get_save_dir(experiment_id=experiment_id, subdir="plots")
-        self.save_figure(fig, filename=filename, save_dir=save_dir, dpi=dpi)
-        best = [{"label": axis["label"], "design": axis["designs"][b].tolist(),
-                 "value": float(vals[b])} for axis, _, vals, _, _, b in series]
-        return fig, axs, best
+    @staticmethod
+    def _plot_eig_triangle(series, labels, y_label, trend, reference, nominals, limits, x,
+                           show_errorbars, alpha, cmap, color_limits, contour_step, figsize):
+        """``compare_eig_by_design_dim(triangle=True)``: one triangle of panels per run, side by side."""
+        n_dim, n_runs = len(labels), len(series)
+        if n_dim < 2:
+            raise ValueError("triangle=True needs at least two design dimensions")
+        stat = trend or "mean"
+        star = dict(marker="*", ls="", ms=13, mec="white", mew=0.5, zorder=6, clip_on=False)
+        diamond = dict(marker="D", ls="", ms=6, mfc="white", mec="black", mew=1.0, zorder=5)
+        limit_line = dict(color="black", ls="--", lw=1.0, zorder=4)
+
+        # Pair statistics first: every panel shares one color scale.
+        grids, pairs = [], {}
+        for r, (axis, xs, vals, *_) in enumerate(series):
+            mask = _on_grid(axis["designs"])
+            grids.append(mask)
+            on = np.ones(len(vals), dtype=bool) if mask is None else mask
+            for i in range(n_dim):
+                for j in range(i):
+                    pairs[r, i, j] = _eig_by_pair(xs[on][:, [j, i]], vals[on], stat)
+        lo = min(v.min() for _, v in pairs.values())
+        hi = max(v.max() for _, v in pairs.values())
+        extend = "neither"
+        if color_limits is not None:
+            below, above = lo < color_limits[0], hi > color_limits[1]
+            extend = {(0, 0): "neither", (1, 0): "min", (0, 1): "max", (1, 1): "both"}[below, above]
+            lo, hi = color_limits
+        if not contour_step:
+            ticks = MaxNLocator(8, steps=[1, 2, 2.5, 5, 10]).tick_values(lo, hi)
+            step = ticks[1] - ticks[0]
+        else:
+            step = contour_step
+        if color_limits is None:
+            lo, hi = step * np.floor(lo / step + 1e-9), step * np.ceil(hi / step - 1e-9)
+            if lo == hi:
+                hi = lo + step
+        signed = lo < 0 < hi
+        norm = (matplotlib.colors.TwoSlopeNorm(0, -max(-lo, hi), max(-lo, hi)) if signed
+                else matplotlib.colors.Normalize(lo, hi))
+        cmap = cmap or ("RdBu_r" if signed else "viridis")
+        levels = np.linspace(lo, hi, 33)
+        ticks = step * np.arange(np.ceil(lo / step - 1e-9), np.floor(hi / step + 1e-9) + 1)
+
+        y_lo, y_hi = min(v.min() for _, _, v, *_ in series), max(v.max() for _, _, v, *_ in series)
+        y_pad = 0.07 * max(y_hi - y_lo, 1e-9)
+        if figsize is None:
+            side = 2.1 * n_dim
+            figsize = (side * n_runs + 0.4, side + 0.8)
+        fig = plt.figure(figsize=figsize, layout="constrained")
+        subfigs = fig.subfigures(1, n_runs, squeeze=False, wspace=0.03)[0]
+        axs = np.empty((n_runs, n_dim, n_dim), dtype=object)
+        for r, (sub, (axis, xs, vals, std, color, b)) in enumerate(zip(subfigs, series)):
+            mask = grids[r]
+            on = np.ones(len(vals), dtype=bool) if mask is None else mask
+            stars = [(b, color)]
+            if reference is not None:
+                best_ref = reference["designs"][np.argmax(reference["eigs"])]
+                (at,) = np.nonzero(np.isclose(axis["designs"], best_ref).all(1))
+                stars = [(i, "0.45") for i in at] + stars
+            nominal = None
+            if nominals is not None and nominals[r] is not None:
+                nominal = np.ones(n_dim) if x == "relative" else nominals[r]
+                (nominal_row,) = np.nonzero(np.isclose(axis["designs"], nominals[r]).all(1))
+            span = xs if nominal is None else np.vstack([xs, nominal])
+            pad = 0.07 * np.maximum(np.ptp(span, axis=0), 1e-9)
+            x_lo, x_hi = span.min(0) - pad, span.max(0) + pad
+
+            axs[r] = sub.subplots(n_dim, n_dim, sharex="col")
+            for i in range(n_dim):
+                for j in range(n_dim):
+                    ax = axs[r, i, j]
+                    if j > i:
+                        ax.set_visible(False)
+                        continue
+                    if i == j:
+                        if show_errorbars:
+                            ax.errorbar(xs[:, i], vals, yerr=std, fmt="o", ms=3.5, lw=0.6,
+                                        color="0.6", alpha=alpha, mew=0, zorder=2)
+                        else:
+                            ax.plot(xs[:, i], vals, "o", ms=3.5, color="0.6", alpha=alpha, mew=0)
+                        if trend is not None:
+                            # On a grid every value counts, even one that a single design takes.
+                            tx, ty = _eig_trend(xs[on, i], vals[on], trend,
+                                                min_per_group=2 if mask is None else 1)
+                            ax.plot(tx, ty, "-o", color="0.15", ms=3.5, lw=1.5, zorder=3,
+                                    gid="trend")
+                        for s, c in stars:
+                            ax.plot(xs[s, i], vals[s], color=c, **star)
+                        if nominal is not None and len(nominal_row):
+                            ax.plot(nominal[i], vals[nominal_row[0]], **diamond)
+                        ax.set(title=labels[i], ylim=(y_lo - y_pad, y_hi + y_pad))
+                        ax.yaxis.tick_right()
+                        ax.tick_params(axis="y", labelsize=8)
+                        ax.grid(color="0.93")
+                        ax.set_axisbelow(True)
+                    else:
+                        points, value = pairs[r, i, j]
+                        value = np.clip(value, lo, hi)
+                        unit = (points - points.min(0)) / np.maximum(np.ptp(points, axis=0), 1e-12)
+                        # A filled map needs points that span the panel; two dimensions that
+                        # sum to a constant fall on a line.
+                        if np.linalg.matrix_rank(unit - unit.mean(0), tol=1e-6) == 2:
+                            triangles = matplotlib.tri.Triangulation(
+                                points[:, 0], points[:, 1],
+                                matplotlib.tri.Triangulation(*unit.T).triangles)
+                            ax.tricontourf(triangles, value, levels=levels, cmap=cmap, norm=norm)
+                            inner = ticks[(ticks > lo) & (ticks < hi)]
+                            if contour_step != 0 and len(inner) and np.ptp(value) > 0:
+                                with warnings.catch_warnings():
+                                    # A panel may not reach any of the shared levels.
+                                    warnings.filterwarnings("ignore", "No contour levels")
+                                    ax.tricontour(triangles, value, levels=inner,
+                                                  colors="0.35" if signed else "white",
+                                                  linewidths=0.9, linestyles="-")
+                            ax.plot(*points.T, "o", ms=2.4, color="black", alpha=0.55, mew=0)
+                        else:
+                            ax.scatter(*points.T, c=value, cmap=cmap, norm=norm, s=24)
+                        if limits is not None and np.isfinite(limits[i]):
+                            ax.axhline(limits[i], **limit_line)
+                        for s, c in stars:
+                            ax.plot(xs[s, j], xs[s, i], color=c, **star)
+                        if nominal is not None:
+                            ax.plot(nominal[j], nominal[i], **diamond)
+                        ax.set_ylim(x_lo[i], x_hi[i])
+                        if j > 0:
+                            ax.set_yticklabels([])
+                        else:
+                            ax.set_ylabel(labels[i])
+                    if limits is not None and np.isfinite(limits[j]):
+                        ax.axvline(limits[j], **limit_line)
+                    ax.set_xlim(x_lo[j], x_hi[j])
+                    if i == n_dim - 1:
+                        ax.set_xlabel(labels[j] + (" / nominal" if x == "relative" else ""))
+            sub.suptitle(axis["label"], fontsize=11)
+        # One color bar for all, in the first triangle's empty upper-right corner.
+        bar = fig.colorbar(matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap),
+                           cax=subfigs[0].add_axes([0.8, 0.56, 0.025, 0.33]), ticks=ticks,
+                           boundaries=levels, extend=extend, label=f"{stat} {y_label}")
+        bar.ax.tick_params(labelsize=9)
+
+        handles = [Line2D([], [], color=color, label=f"best design, {axis['label']}", **star)
+                   for axis, _, _, _, color, _ in series]
+        if reference is not None:
+            handles.append(Line2D([], [], color="0.45", label=f"best design, {reference['label']}",
+                                  **star))
+        if nominals is not None:
+            handles.append(Line2D([], [], label="nominal", **diamond))
+        if limits is not None:
+            handles.append(Line2D([], [], label="all targets observed", **limit_line))
+        handles.append(Line2D([], [], ls="", marker="o", ms=4, color="0.6", label="design"))
+        if trend is not None:
+            handles.append(Line2D([], [], color="0.15", marker="o", ms=4, lw=1.5,
+                                  label=f"{trend} over designs at each value"))
+        if contour_step != 0:
+            handles.append(Line2D([], [], color="0.7", lw=1.4, label=f"contours every {step:g}"))
+        fig.legend(handles=handles, loc="outside lower center", ncol=min(len(handles), 4 * n_runs),
+                   fontsize=9, frameon=False)
+        return fig, axs
 
     @staticmethod
     def _axis_nominal_design(axis, n_dim):
