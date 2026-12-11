@@ -568,10 +568,13 @@ def _drop_nmc_outliers(axis, max_gap):
           f"(NMC - PCE gap > {max_gap:g} bits)")
     mid = 0.5 * (lower + upper)[keep]
     with open(axis["eig_data_path"]) as f:
-        nominal_index = json.load(f)["nominal_index"]
-    eigs = mid.mean(0)
-    return {**axis, "eigs": eigs, "eigs_std": mid.std(0) / np.sqrt(len(mid)),
-            "nominal_eig": None if nominal_index is None else float(eigs[nominal_index])}
+        eig_data = json.load(f)
+    nominal_index, added = eig_data["nominal_index"], added_nominal_row(eig_data)
+    eigs, std = mid.mean(0), mid.std(0) / np.sqrt(len(mid))
+    nominal_eig = None if nominal_index is None else float(eigs[nominal_index])
+    if added is not None:  # the axis designs leave this row out
+        eigs, std = np.delete(eigs, added), np.delete(std, added)
+    return {**axis, "eigs": eigs, "eigs_std": std, "nominal_eig": nominal_eig}
 
 
 # ============================================================================
@@ -5411,6 +5414,14 @@ class ComparisonPlotter(BasePlotter):
                 return axis["eigs"] - nominal, axis["eigs_std"]
             return 100.0 * (axis["eigs"] - nominal) / nominal, 100.0 * axis["eigs_std"] / abs(nominal)
 
+        def nominal_y(axis):
+            """The nominal design's own value on the y scale, or None without a nominal EIG."""
+            if axis["nominal_eig"] is None or (y == "paired" and reference["nominal_eig"] is None):
+                return None
+            return axis["nominal_eig"] - {"raw": 0.0, "best": axis["eigs"].max(),
+                                          "paired": reference and reference["nominal_eig"],
+                                          }.get(y, axis["nominal_eig"])
+
         first_nominal = next(
             (d for d in (nominal_design_of(a) for a in axes_data) if d is not None), None)
         limits = self._target_limits(labels, axes_data, dataset) if show_target_limits else None
@@ -5429,7 +5440,7 @@ class ComparisonPlotter(BasePlotter):
         if triangle:
             fig, axs = self._plot_eig_triangle(
                 series, labels, y_label, trend, reference,
-                [nominal_design_of(axis) for axis in drawn] if show_nominal else None,
+                [(nominal_design_of(a), nominal_y(a)) for a in drawn] if show_nominal else None,
                 limits, x, show_errorbars, alpha, cmap, color_limits, contour_step,
                 figsize)
         else:
@@ -5558,7 +5569,9 @@ class ComparisonPlotter(BasePlotter):
         levels = np.linspace(lo, hi, 33)
         ticks = step * np.arange(np.ceil(lo / step - 1e-9), np.floor(hi / step + 1e-9) + 1)
 
-        y_lo, y_hi = min(v.min() for _, _, v, *_ in series), max(v.max() for _, _, v, *_ in series)
+        shown = np.concatenate([v for _, _, v, *_ in series]
+                               + [[v] for _, v in nominals or [] if v is not None])
+        y_lo, y_hi = shown.min(), shown.max()
         y_pad = 0.07 * max(y_hi - y_lo, 1e-9)
         if figsize is None:
             side = 2.1 * n_dim
@@ -5575,9 +5588,10 @@ class ComparisonPlotter(BasePlotter):
                 (at,) = np.nonzero(np.isclose(axis["designs"], best_ref).all(1))
                 stars = [(i, "0.45") for i in at] + stars
             nominal = None
-            if nominals is not None and nominals[r] is not None:
-                nominal = np.ones(n_dim) if x == "relative" else nominals[r]
-                (nominal_row,) = np.nonzero(np.isclose(axis["designs"], nominals[r]).all(1))
+            if nominals is not None and nominals[r][0] is not None:
+                nominal, nominal_val = nominals[r]
+                if x == "relative":
+                    nominal = np.ones(n_dim)
             span = xs if nominal is None else np.vstack([xs, nominal])
             pad = 0.07 * np.maximum(np.ptp(span, axis=0), 1e-9)
             x_lo, x_hi = span.min(0) - pad, span.max(0) + pad
@@ -5603,8 +5617,8 @@ class ComparisonPlotter(BasePlotter):
                                     gid="trend")
                         for s, c in stars:
                             ax.plot(xs[s, i], vals[s], color=c, **star)
-                        if nominal is not None and len(nominal_row):
-                            ax.plot(nominal[i], vals[nominal_row[0]], **diamond)
+                        if nominal is not None and nominal_val is not None:
+                            ax.plot(nominal[i], nominal_val, **diamond)
                         ax.set(title=labels[i], ylim=(y_lo - y_pad, y_hi + y_pad))
                         ax.yaxis.tick_right()
                         ax.tick_params(axis="y", labelsize=8)

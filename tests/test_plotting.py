@@ -2308,6 +2308,26 @@ class TestCompareEigByDesignDim:
         (bar,) = [ax for ax in axs[0, 0, 0].figure.axes if ax.get_ylabel().startswith("max EIG")]
         assert bar.get_yticks().tolist() == pytest.approx([-4, -2, 0])
 
+    def test_triangle_with_an_added_nominal(self, mock_scratch_env, tmp_path):
+        """A nominal row that nmc added to the pool is marked on the diagonal at its own EIG and
+        stays out of the averages, also when max_gap recomputes the EIGs."""
+        a, designs, eigs = self._grid_run(tmp_path, "a", extra=[((0.3, 0.3, 0.4), 3.0)])
+        path = a["eig_data_path"]
+        data = json.loads(open(path).read())
+        data.update(nominal_index=len(designs) - 1, nominal_added=True)
+        with open(path, "w") as f:
+            json.dump(data, f)
+        samples = np.vstack([eigs, eigs, np.add(eigs, 500.0)])
+        np.savez(os.path.join(os.path.dirname(path), "nmc_samples_20260101_1200.npz"),
+                 lower=samples, upper=samples + np.array([[0.0], [0.0], [2000.0]]))
+        for max_gap in (None, 100):
+            _, axs, _ = self._plot(tmp_path, [a], triangle=True, trend="mean", y="best",
+                                   x="fraction", max_gap=max_gap)
+            (diamond,) = [ln for ln in axs[0, 0, 0].lines if ln.get_marker() == "D"]
+            assert (diamond.get_xdata()[0], diamond.get_ydata()[0]) == pytest.approx((0.3, -1.0))
+            (line,) = self._trend_lines(axs[0, 0, 0])
+            assert len(line.get_xdata()) == 5
+
     @pytest.mark.parametrize("kwargs, drawn", [({}, False), ({"contour_step": None}, True),
                                                ({"contour_step": 0.5}, True)])
     def test_triangle_contours_are_opt_in(self, mock_scratch_env, tmp_path, kwargs, drawn):
