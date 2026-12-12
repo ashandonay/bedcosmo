@@ -1672,6 +1672,23 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         # by the scale factor (e.g. hrdrag ~ 100) and hits _SIGMA_CEILING.
         scale_expressions = list(ckpt.get("scale_expressions") or [])
 
+        # The label cap the network was trained under (tracer-forecast-emulator
+        # scale_data.py --sigma-cap), or None. Training rows whose
+        # s = max_j sigma_j * sqrt(N / n_ref) exceeded the cap were scaled down onto it,
+        # so s = cap already means "effectively unconstrained" to the network. Its
+        # output can still overshoot the cap (by orders of magnitude at some prior
+        # draws), which says nothing more about the physics but feeds the flow
+        # simulated data far outside anything it sees elsewhere. _emulator_predict
+        # applies the same rule to the output.
+        sigma_cap = ckpt.get("sigma_cap")
+        cap_value = cap_n_ref = None
+        if sigma_cap is not None:
+            cap_value, cap_n_ref = float(sigma_cap["value"]), sigma_cap.get("n_ref")
+            if cap_n_ref is None or n_index is None:
+                raise ValueError(f"{ckpt_path}: sigma_cap needs the tracer's n_ref and an "
+                                 f"N_tracers input; got n_ref={cap_n_ref!r}, inputs {pnames}")
+            cap_n_ref = float(cap_n_ref)
+
         return {
             "model": model,
             "n_train_lo": n_train_lo,
@@ -1694,6 +1711,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 else None
             ),
             "scale_expressions": scale_expressions,
+            "sigma_cap": cap_value,
+            "sigma_cap_n_ref": cap_n_ref,
             # Provenance, for the summary printed below. A forecast is only
             # as good as the emulator behind it, and the run log is the only
             # place that pairing is recorded.
@@ -1850,6 +1869,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             recipe = (" * ".join(emu["scale_expressions"]) if emu["scale_expressions"]
                       else "none (targets already physical)")
             extra = f"  git {emu['git_commit'][:8]}" if emu["git_commit"] else ""
+            if emu.get("sigma_cap") is not None:
+                recipe += f"  | sigma cap {emu['sigma_cap']:g} (sigma*sqrt(N/{emu['sigma_cap_n_ref']:.6g}))"
             print(f"  {'':<{w}}  targets {', '.join(emu['target_names'])}"
                   f"  | inputs {', '.join(emu['param_names'])}"
                   f"  | scaling: {recipe}{extra}")
@@ -1900,7 +1921,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         # applied inside the decode (rho clip is always-on there; the ceiling is
         # opt-in via sigma_ceiling and off for training/eval). Floor/ceiling run
         # AFTER unscaling so they keep physical units (see _SIGMA_CEILING).
-        return decode_and_unscale(
+        y = decode_and_unscale(
             y_norm,
             y_mu,
             y_sigma,
@@ -1913,6 +1934,30 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             x_raw=x,
             param_names=emu["param_names"],
         )
+        if emu.get("sigma_cap") is not None:
+            y = self._apply_sigma_cap(emu, y, emulator_input)
+        return y
+
+    @staticmethod
+    def _apply_sigma_cap(emu, y, emulator_input):
+        """Bring the output onto the checkpoint's training label cap where it overshoots.
+
+        The training rule, applied to the prediction: per row
+        s = max_j sigma_j * sqrt(N / n_ref) over the sigma_* targets, and where s > cap
+        every sigma_* target is multiplied by cap / s (rho untouched). N is the draw's
+        own N_tracers. Differentiable; rows at or below the cap pass through unchanged.
+        """
+        sig = [j for j, t in enumerate(emu["target_names"]) if t.startswith("sigma_")]
+        n = emulator_input[..., emu["n_index"]].to(y.dtype)
+        # N below one tracer is held at one: sqrt has an infinite slope at 0, which
+        # would turn the zero gradient of an uncapped row into NaN.
+        s = y[..., sig].amax(dim=-1) * torch.sqrt(n.clamp(min=1.0) / emu["sigma_cap_n_ref"])
+        cap = emu["sigma_cap"]
+        # cap / max(s, cap): 1 at or below the cap, never a division by zero.
+        factor = (cap / torch.clamp(s, min=cap)).unsqueeze(-1)
+        is_sigma = torch.zeros(y.shape[-1], dtype=torch.bool, device=y.device)
+        is_sigma[sig] = True
+        return torch.where(is_sigma, y * factor, y)
 
     # How far outside the trained N_tracers box counts as "gross" extrapolation
     # worth warning about. Values far beyond the box (e.g. raw counts, a bad
@@ -2054,7 +2099,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
     # forecast (in-domain sigma <~ 1e2, training-tail finite max ~1.5e7). The
     # companion rho clip to strictly inside (-1, 1) -- which keeps every 2x2
     # block PD -- lives in the decode itself (util._RHO_CLIP), always-on,
-    # mirroring the forward transform.
+    # mirroring the forward transform. A checkpoint trained on capped labels
+    # (``sigma_cap``) is held to that much lower, N-dependent cap as well
+    # (_apply_sigma_cap); this ceiling is the bound for every other checkpoint.
     _SIGMA_CEILING = 1.0e8          # cap on decoded sigma (encodes zero precision)
 
     # Maps emulator tracer-bin keys (models.yaml likelihood_emulator) to the
