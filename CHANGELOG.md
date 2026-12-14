@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- The NumVisits and NumTracers design generators print their effective arguments before building designs and ask before replacing an existing pool in an interactive terminal.
+- The NumVisits generator supports a fixed whole-visit grid spacing with `--design-step` and exact-size sampling with `--exact-target`.
+
+### Changed
+
+- NumVisits `--n-target` specifies a minimum pool size. With automatic spacing, the generator checks whole-visit steps from 10 down to 1 and saves the entire first fixed-budget grid that reaches the target.
+- The NumVisits summary shows configured per-band bounds before grid generation and observed visit ranges after writing the pool.
+
+### Removed
+
+- The NumVisits grid supersedes the standalone generator's `--n-levels` and `--no-corners` options.
+
 ## [0.8.0] - 2026-12-11
 
 ### Changed

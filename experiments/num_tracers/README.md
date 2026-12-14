@@ -79,7 +79,9 @@ The Lya QSO bin keeps the dataset's own counts (dr1: 1,062,223 observed) in ever
 
 ## Creating design spaces
 
-Use `bedcosmo.num_tracers.design` (the num_tracers counterpart of `bedcosmo.num_visits.design`). It writes a design directory `$SCRATCH/bedcosmo/num_tracers/designs/<name>/` (`--designs-dir`) holding `designs.npz` (fractions + tracer labels), a `designs.png` plot (`--no-plot` to skip) and `provenance.json` (command and parsed args, git commit and dirty flag, creation time, array shape and sha256). A design directory is never overwritten. To use it, point a design_args YAML's `input_path` at the directory, or pass `--design-input-path <dir>` at submission. A training run freezes the archive as `designs.npz` and copies `provenance.json` to `design_provenance.json`.
+Use `bedcosmo.num_tracers.design` (the num_tracers counterpart of `bedcosmo.num_visits.design`). It writes a design directory `$SCRATCH/bedcosmo/num_tracers/designs/<name>/` (`--designs-dir`) holding `designs.npz` (fractions + tracer labels), a `designs.png` plot (`--no-plot` to skip) and `provenance.json` (command and parsed args, git commit and dirty flag, creation time, array shape and sha256). To use it, point a design_args YAML's `input_path` at the directory, or pass `--design-input-path <dir>` at submission. A training run freezes the archive as `designs.npz` and copies `provenance.json` to `design_provenance.json`.
+
+Both commands print effective arguments before generating designs, including the resolved grid bounds for `pool`. In an interactive terminal, an existing design directory prompts for confirmation. Press Enter to keep it, or answer `y` to replace it once the new files are ready. With `scaled`, the prompt applies to each existing scale directory, so declining one still lets the next scale run. Non-interactive runs require fresh output paths.
 
 Global flags (`--dataset`, `--designs-dir`, `--no-plot`) go **before** the subcommand; mode flags go after.
 

@@ -38,11 +38,13 @@ import os
 import shlex
 import sys
 from datetime import datetime
+from functools import partial
 from typing import Iterable, Sequence
 
 import numpy as np
 
-from bedcosmo.artifacts import DESIGN_PLOT_FILENAME, write_design_dir
+from bedcosmo.artifacts import DESIGN_PLOT_FILENAME
+from bedcosmo.design_cli import print_design_arguments, write_design_pool
 from bedcosmo.num_tracers.lya import LYA_ACCOUNTINGS
 
 LABELS = ["BGS", "LRG", "ELG", "QSO"]
@@ -408,33 +410,36 @@ def _timestamp(when: datetime | None = None) -> str:
     return (when or datetime.now()).strftime("%Y%m%d_%H%M%S")
 
 
-def _cmd_scaled(args: argparse.Namespace) -> np.ndarray:
+def _cmd_scaled(args: argparse.Namespace, parser: argparse.ArgumentParser) -> np.ndarray:
     v0 = nominal_vector(args.dataset, args.lya_accounting)
-    print(f"dataset={args.dataset}  lya_accounting={args.lya_accounting}  labels={LABELS}")
+    print(f"labels={LABELS}")
     print(f"nominal v0={np.round(v0, 4).tolist()}  sum={v0.sum():.4f}\n")
 
     rows = []
     for s in args.scales:
         tag = scale_tag(s)
         design = uniform_scaled(v0, s)
-        rows.append(design)
-        design_dir = write_design_dir(
-            args.designs_dir, f"nominal_scaled_p{tag}", design, {**args._provenance, "scale": s}
+        plot = None if args.no_plot else partial(
+            plot_designs, design.reshape(1, -1), title=f"Nominal x{s:g}",
+            dataset=args.dataset, lya_accounting=args.lya_accounting,
         )
+        design_dir = write_design_pool(
+            parser, args.designs_dir, f"nominal_scaled_p{tag}", design,
+            {**args._provenance, "scale": s}, plot=plot,
+        )
+        if design_dir is None:
+            continue
+        rows.append(design)
         print(f"s={s:<5g} tag={tag}  sum={design.sum():.4f}  "
               f"design={np.round(design, 4).tolist()}")
         print(f"           wrote {design_dir}")
-        # One plot per design, in its own design dir.
-        args._plots.append((design_dir, design.reshape(1, -1), f"Nominal x{s:g}", None))
-    return np.array(rows)
+        if plot is not None:
+            print(f"wrote design plot -> {design_dir / DESIGN_PLOT_FILENAME}")
+    return np.array(rows).reshape(-1, len(LABELS))
 
 
-def _cmd_pool(args: argparse.Namespace) -> np.ndarray:
+def _cmd_pool(args: argparse.Namespace, parser: argparse.ArgumentParser) -> np.ndarray:
     scales = args.include_scales if args.include_scales else None
-    d_lower, d_upper = default_bounds(args.dataset, args.lya_accounting, args.step)
-    args.lower = d_lower if args.lower is None else args.lower
-    args.upper = d_upper if args.upper is None else args.upper
-    args._provenance["args"].update(lower=args.lower, upper=args.upper)
     pool = budget_pool(
         sum_lower=args.sum_lower,
         sum_upper=args.sum_upper,
@@ -457,12 +462,16 @@ def _cmd_pool(args: argparse.Namespace) -> np.ndarray:
     else:
         span = f"{args.sum_lower:g}_{args.sum_upper:g}".replace(".", "p")
         name = f"pool_sum{span}_{pool.shape[0]}_{_timestamp()}"
-    design_dir = write_design_dir(args.designs_dir, name, pool, args._provenance)
+    plot = None if args.no_plot else partial(
+        plot_designs, pool, pinned=pinned, dataset=args.dataset, lya_accounting=args.lya_accounting,
+    )
+    design_dir = write_design_pool(
+        parser, args.designs_dir, name, pool, args._provenance, plot=plot,
+    )
+    if design_dir is None:
+        parser.exit()
     total = pool.sum(axis=1)
     print(f"wrote {pool.shape[0]} designs -> {design_dir}")
-    print(f"grid step:  {list(args.step)}")
-    print(f"grid lower: {list(args.lower)}  (inclusive)")
-    print(f"grid upper: {list(args.upper)}  (exclusive)")
     if args.n_target is not None:
         print(f"subsampled to n_target={args.n_target} with seed={args.seed}")
     print(f"budget range [{total.min():.4f}, {total.max():.4f}]")
@@ -484,7 +493,8 @@ def _cmd_pool(args: argparse.Namespace) -> np.ndarray:
         f"\nsizing: batch = npd x {pool.shape[0]}; for the 28,700/device footprint "
         f"use --n-particles-per-device {max(1, round(28700 / pool.shape[0]))}"
     )
-    args._plots.append((design_dir, pool, "", pinned))
+    if plot is not None:
+        print(f"wrote design plot -> {design_dir / DESIGN_PLOT_FILENAME}")
     return pool
 
 
@@ -522,7 +532,7 @@ def main(argv: list[str] | None = None) -> np.ndarray:
         "--name", default=None,
         help="Names the design dir <name>/. Default is date-stamped "
              "(pool_sum<lo>_<hi>_<n>_<YYYYMMDD_HHMMSS>) so builds accumulate; "
-             "pass --name for a stable name. An existing dir is never overwritten",
+             "pass --name for a stable name. Asks before replacing an existing design dir",
     )
     p_pool.add_argument(
         "--include-scales", type=float, nargs="*", default=None,
@@ -560,26 +570,27 @@ def main(argv: list[str] | None = None) -> np.ndarray:
 
     argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
+    if args.designs_dir is None:
+        args.designs_dir = _designs_dir()
+    if args.mode == "pool" and (args.lower is None or args.upper is None):
+        default_lower, default_upper = default_bounds(args.dataset, args.lya_accounting, args.step)
+        if args.lower is None:
+            args.lower = default_lower
+        if args.upper is None:
+            args.upper = default_upper
+
+    settings = {key: value for key, value in vars(args).items() if key not in {"func", "mode"}}
+    if args.mode == "pool" and args.name is None:
+        settings["name"] = "automatic (pool_sum<lo>_<hi>_<n>_<YYYYMMDD_HHMMSS>)"
+    print_design_arguments(settings, mode=args.mode)
+
     args._provenance = {
         "generator": "bedcosmo.num_tracers.design",
         "command": f"python -m bedcosmo.num_tracers.design {shlex.join(argv)}",
         "args": {k: v for k, v in vars(args).items() if k != "func"},
         "labels": LABELS,
     }
-    if args.designs_dir is None:
-        args.designs_dir = _designs_dir()
-
-    args._plots: list[tuple[str, np.ndarray, str, np.ndarray | None]] = []
-    designs = args.func(args)
-
-    # Render a design plot into each design dir (as num_visits.design does), unless suppressed.
-    if not args.no_plot:
-        for design_dir, arr, title, pinned in args._plots:
-            plot_path = os.path.join(design_dir, DESIGN_PLOT_FILENAME)
-            plot_designs(arr, plot_path, title=title, pinned=pinned,
-                         dataset=args.dataset, lya_accounting=args.lya_accounting)
-            print(f"wrote design plot -> {plot_path}")
-    return designs
+    return args.func(args, parser)
 
 
 if __name__ == "__main__":

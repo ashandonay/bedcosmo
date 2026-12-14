@@ -57,31 +57,36 @@ For a fixed-budget pool too sparse or too large for a Cartesian grid, generate e
 
 Pass a generated pool with `--design-input-path` (or set `design_input_path` in train_args). Embedded labels set the experiment bands for both the launcher and direct `NumVisits` construction. A training run copies the archive intact to `designs.npz` and copies `provenance.json` to `design_provenance.json`.
 
-The stock default is `design_input_path: experiments/num_visits/default_design`. Rebuild it in place with:
+The stock default is `design_input_path: experiments/num_visits/default_design`. To replace it with a new 100-design pool:
 
 ```bash
-rm -rf experiments/num_visits/default_design
-python -m bedcosmo.num_visits.design --name default_design --designs-dir experiments/num_visits
+python -m bedcosmo.num_visits.design --n-target 100 --exact-target --name default_design --designs-dir experiments/num_visits
 ```
 
 Custom pools still go under scratch (or any other directory):
 
 ```bash
-python -m bedcosmo.num_visits.design --bands gri --n-target 100 --ratio-min 0.7 --ratio-max 1.3 --name gri_100
+python -m bedcosmo.num_visits.design --bands gri --n-target 100 --exact-target --ratio-min 0.7 --ratio-max 1.3 --name gri_100
 ./submit.sh train num_visits empirical --design-input-path $SCRATCH/bedcosmo/num_visits/designs/gri_100
 ```
 
-Every design sums to exactly the nominal total of the chosen bands, uses multiples of 10 visits, keeps each band within `[ratio_min, ratio_max] x nominal`, and includes the nominal design.
+Every design sums to the nominal total for the chosen bands. Each band has a lower and upper bound from the ratio limits, rounded to the nearest 10 visits with a floor of 10. The grid starts from each band's nominal count and moves in whole steps in either direction, keeping the nominal allocation in the pool.
+
+With a target and no fixed step, the generator tries step sizes from 10 visits down to 1 and returns the entire first grid that reaches the target. For example, `--bands ug --n-target 50 --ratio-min 0.5 --ratio-max 1.5` returns all 61 designs on the 1-visit grid. Add `--exact-target` to sample exactly 50, including nominal. Set `--design-step` by itself to get all designs at a fixed spacing. The chosen step is recorded in `provenance.json`.
+
+Before building the grid, the generator prints the effective arguments, including defaults, the output parent directory, and the configured per-band bounds. Automatic step selection and naming are labeled in the startup output. The completion summary gives the chosen step, final output directory, and observed range for each band. The fixed total budget can narrow the observed range.
+
+If the output design directory already exists, the generator asks for confirmation in an interactive terminal. Press Enter to keep the existing pool, or answer `y` to replace it after the new archive, provenance, and plot are ready. For scripts and other non-interactive runs, use a new output name.
 
 | Flag | Default | Effect |
 |------|---------|--------|
 | `--bands` | `ugrizy` | Filters to vary, in column order |
-| `--n-target` | 100 | Number of designs |
+| `--n-target` | 100 if neither a target nor a step is supplied | Minimum number of designs |
+| `--design-step` | automatic | Grid spacing in whole visits |
+| `--exact-target` | off | Subsample to exactly `--n-target`, including nominal |
 | `--ratio-min` / `--ratio-max` | 0.75 / 1.25 | Per-band bounds as a fraction of nominal |
-| `--n-levels` | 3 | Levels per band in the ratio grid |
-| `--seed` | 0 | RNG seed for random fill / subsample |
-| `--no-corners` | off | Skip single-band floor/cap corner designs |
-| `--name` | `<bands>_<n>_<YYYYMMDD_HHMMSS>` | Names the design directory `<name>/`; refuses to overwrite an existing directory |
+| `--seed` | 0 | RNG seed for `--exact-target` |
+| `--name` | `<bands>_<n>_<YYYYMMDD_HHMMSS>` | Names the design directory `<name>/` |
 | `--designs-dir` | `$SCRATCH/bedcosmo/num_visits/designs` | Parent of the design directory |
 
 ## Parameters (`prior_args.yaml`)
