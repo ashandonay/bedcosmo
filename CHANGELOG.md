@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.8.0] - 2026-12-14
+## [0.10.0] - 2026-12-15
 
 ### Added
 
@@ -27,6 +27,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   first) instead of its `--optimize-starts` best designs, with either method.
 - `--optimize-steps` defaults to 200 (100 with `fixed`). `--optimize-n-inner` defaults to 25000 per
   `stochastic` climb step; the pool screen keeps 100000, or the chosen n_inner under `--budget`.
+
+## [0.9.0] - 2026-12-14
+
+### Added
+
+- The NumVisits and NumTracers design generators print their effective arguments before building designs and ask before replacing an existing pool in an interactive terminal.
+- The NumVisits generator supports a fixed whole-visit grid spacing with `--design-step` and exact-size sampling with `--exact-target`.
+
+### Changed
+
+- NumVisits `--n-target` specifies a minimum pool size. With automatic spacing, the generator checks whole-visit steps from 10 down to 1 and saves the entire first fixed-budget grid that reaches the target.
+- The NumVisits summary shows configured per-band bounds before grid generation and observed visit ranges after writing the pool.
+
+### Removed
+
+- The NumVisits grid supersedes the standalone generator's `--n-levels` and `--no-corners` options.
+
+## [0.8.0] - 2026-12-11
+
+### Changed
+
+- `num_tracers` emulator likelihood: a checkpoint that records the label cap it was trained under
+  (`sigma_cap`, written by tracer-forecast-emulator 0.4.5) has its output held to that cap. Per evaluation,
+  where s = max_j sigma_j * sqrt(N / n_ref) over the sigma targets exceeds the cap, every sigma is multiplied by
+  cap / s, the rule the training labels were capped with; rho and evaluations below the cap are unchanged.
+  Of the deployed emulators only `base_omegak_w_wa` Fourier (`v4_sigma_hrdrag_scaled_cap100`) records a cap.
+  Its networks overshot the cap of 100 on about 0.2-0.9% of uniform prior-box draws, by up to ~1e7, which
+  gave the flow simulated observations far outside the rest of its training data. Those draws now sit on the
+  cap. Every other checkpoint keeps the fixed 1e8 sigma ceiling alone.
+- The emulator summary printed at start-up shows each network's sigma cap.
 
 ## [0.7.5] - 2026-12-11
 
