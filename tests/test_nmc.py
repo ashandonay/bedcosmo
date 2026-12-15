@@ -25,6 +25,7 @@ from bedcosmo.nmc import (
     optimize_designs,
     optimize_designs_stochastic,
     project_designs,
+    spread_starts,
 )
 
 S = 0.5
@@ -313,7 +314,7 @@ def test_stochastic_optimizer_finds_the_water_filling_allocation():
     optimum = torch.tensor([0.05, 0.35, 0.60], dtype=torch.float64)
     starts = torch.tensor([[0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [1 / 3, 1 / 3, 1 / 3]])
     torch.manual_seed(0)
-    designs, bound = optimize_designs_stochastic(
+    designs, bound, converged_at = optimize_designs_stochastic(
         _allocation_likelihood,
         _allocation_prior,
         starts.double(),
@@ -324,12 +325,80 @@ def test_stochastic_optimizer_finds_the_water_filling_allocation():
         n_outer=500,
         n_inner=1000,
         chunk_size=1000,
-        max_steps=150,
+        max_steps=200,
     )
+    assert all(50 <= at < 200 for at in converged_at)
     torch.testing.assert_close(designs, optimum.expand(3, 3), rtol=0, atol=0.01)
     assert designs.sum(-1).sub(1).abs().max() < 1e-9
     exact = 0.5 * torch.log1p(PRIOR_VAR * optimum).sum()
     assert (bound - exact).abs().max() < 0.05
+
+
+def _climb_from(starts, max_steps, capsys):
+    torch.manual_seed(0)
+    _, _, converged_at = optimize_designs_stochastic(
+        _allocation_likelihood,
+        _allocation_prior,
+        torch.tensor(starts, dtype=torch.float64),
+        LOWER,
+        UPPER,
+        1.0,
+        1.0,
+        n_outer=200,
+        n_inner=200,
+        chunk_size=200,
+        max_steps=max_steps,
+    )
+    return converged_at, capsys.readouterr().out.count("mean PCE")
+
+
+def test_stochastic_optimizer_stops_a_window_after_the_last_start_converges(capsys):
+    converged_at, n_steps = _climb_from([[0.05, 0.35, 0.60], [0.6, 0.2, 0.2]], 200, capsys)
+    assert n_steps == max(converged_at) + 25 < 200
+
+
+def test_stochastic_optimizer_reports_starts_that_did_not_converge(capsys):
+    converged_at, n_steps = _climb_from([[0.6, 0.2, 0.2]], 30, capsys)
+    assert (converged_at, n_steps) == ([None], 30)
+
+
+def test_stochastic_optimizer_is_not_slowed_by_a_steep_start():
+    # EIG = 1/2 sum log(1 + v_i x_i) with v_0 = 1e4 starting at x_0 = 1e-4: the first gradient is
+    # ~50 times the later ones, and must not shrink the steps that follow.
+    scale = torch.tensor([100.0, 10.0, 10.0], dtype=torch.float64)
+
+    def sample_prior(n):
+        return {"theta": torch.randn(n, 3, dtype=torch.float64) * scale}
+
+    def likelihood(parameters, designs):
+        return parameters["theta"], torch.diag_embed(1.0 / designs)
+
+    torch.manual_seed(0)
+    designs, _, converged_at = optimize_designs_stochastic(
+        likelihood,
+        sample_prior,
+        torch.tensor([[1e-4, 0.9, 0.0999]], dtype=torch.float64),
+        torch.full((3,), 1e-4, dtype=torch.float64),
+        UPPER,
+        1.0,
+        1.0,
+        n_outer=200,
+        n_inner=2000,
+        chunk_size=2000,
+    )
+    nu = (1 + 1e-4 + 2e-2) / 3
+    optimum = torch.tensor([[nu - 1e-4, nu - 1e-2, nu - 1e-2]], dtype=torch.float64)
+    torch.testing.assert_close(designs, optimum, rtol=0, atol=0.02)
+
+
+def test_spread_starts_takes_the_best_then_the_farthest_of_the_better_half():
+    designs = np.array([[0.0], [0.1], [0.5], [1.0], [5.0], [-5.0]])
+    eigs = np.array([3.0, 2.9, 2.5, 2.0, 1.0, 0.5])
+    # The better half is the first three designs; the far ones score too low to be considered.
+    assert spread_starts(designs, eigs, 2).tolist() == [0, 2]
+    assert spread_starts(designs, eigs, 3).tolist() == [0, 2, 1]
+    # Asking for more than half reaches into the rest by score.
+    assert sorted(spread_starts(designs, eigs, 5).tolist()) == [0, 1, 2, 3, 4]
 
 
 def _provenance(tmp_path, **args):
@@ -508,8 +577,8 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
 @pytest.mark.parametrize("method", ["stochastic", "fixed"])
 def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
     """--budget with --optimize: the pool screen and the final scoring use the pilot's chosen
-    n_outer and n_inner. The climb uses that n_inner, with 2000 fresh outer draws per step by
-    default, or the chosen n_outer for the fixed method."""
+    n_outer and n_inner. So does a fixed climb; a stochastic one takes 2000 x 25000 fresh draws per
+    step."""
     import mlflow
 
     from bedcosmo import nmc
@@ -560,11 +629,12 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
     budget = eig_data["budget"]
     chosen = (budget["n_outer"], budget["n_inner"])
     assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen]
-    n_climb = budget["n_outer"] if method == "fixed" else 2000
-    assert climbs == [(n_climb, budget["n_inner"])]
+    n_climb = chosen if method == "fixed" else (2000, 25_000)
+    assert climbs == [n_climb]
     assert eig_data["optimized"]["method"] == method
-    assert eig_data["optimized"]["n_outer"] == n_climb
-    assert eig_data["optimized"]["n_inner"] == budget["n_inner"]
+    assert (eig_data["optimized"]["n_outer"], eig_data["optimized"]["n_inner"]) == n_climb
+    # Two steps are too few to converge.
+    assert eig_data["optimized"]["converged_at"] == (None if method == "fixed" else [None, None])
     assert eig_data["optimized"]["score_n_inner"] == budget["n_inner"]
 
 

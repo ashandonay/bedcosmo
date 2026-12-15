@@ -11,20 +11,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - `nmc --budget` now combines with `--optimize`. The pilot chooses n_outer and n_inner for the pool
-  screen and the final scoring; the climb uses the same n_inner unless `--optimize-n-inner` is given
-  (logged as `chosen_optimize_n_inner` when chosen).
+  screen and the final scoring, and for the climb with `--optimize-method fixed`.
 - `nmc --optimize-method {stochastic,fixed}`. `stochastic` climbs on fresh draws every step (projected
-  Adam on the gradient's feasible part, step `--optimize-lr`) and returns the average of the second
-  half's iterates; `fixed` is the previous climb on one draw of theta and noise.
+  Adam on the gradient's feasible part, step `--optimize-lr`), stops once every start has converged and
+  returns the average of the last 50 iterates; `fixed` is the previous climb on one draw of theta and noise.
 - `nmc --optimize-n-outer`: outer draws per climb step (default 2000, or n_outer with `fixed`).
-  `eig_data`'s `optimized` block records `method`, `steps` and `n_outer`.
+- `eig_data`'s `optimized` block records `method`, `steps`, `n_outer`, `converged_at` and
+  `endpoint_spread`. The job warns when a start has not converged or the starts' endpoints disagree.
 
 ### Changed
 
 - `nmc --optimize` climbs with the `stochastic` method by default, so existing commands find a slightly
-  different optimum and take longer; `--optimize-method fixed` restores the previous climb.
-- `--optimize-steps` defaults to 200 (100 with `fixed`), and `--optimize-n-inner` to the chosen n_inner
-  under `--budget` (still 100000 without it).
+  different optimum; `--optimize-method fixed` restores the previous climb.
+- `nmc --optimize` starts from well-separated designs in the better half of the pool (the best one
+  first) instead of its `--optimize-starts` best designs, with either method.
+- `--optimize-steps` defaults to 200 (100 with `fixed`). `--optimize-n-inner` defaults to 25000 per
+  `stochastic` climb step; the pool screen keeps 100000, or the chosen n_inner under `--budget`.
 
 ## [0.7.5] - 2026-12-11
 
