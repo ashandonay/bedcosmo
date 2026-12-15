@@ -50,14 +50,15 @@ T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTIO
 spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
 ``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
 
-Design optimization (``--optimize``, ``optimize_designs``): with the draws fixed, the pool-mean PCE
-bound is a deterministic, differentiable function of the design; projected gradient ascent climbs
-it from the best pool designs inside design_args' box and sum bounds (``design_region``,
-``project_designs``), and the result is scored again on fresh draws, since the optimization's own
-draws flatter it. ``--optimize-method stochastic`` (``optimize_designs_stochastic``) instead
-draws afresh every step and averages the iterates. With ``--budget`` too, the pool screen, the climb and the final scoring all use
-the chosen N* and (unless ``--optimize-n-inner`` is given) M*; the budget sets that split, not the
-job's total cost.
+Design optimization (``--optimize``): projected gradient ascent on the pool-mean PCE bound from the
+best pool designs, inside design_args' box and sum bounds (``design_region``, ``project_designs``).
+By default (``optimize_designs_stochastic``) every step draws theta and noise afresh and the late
+iterates are averaged. ``--optimize-method fixed`` (``optimize_designs``) draws them once, which
+makes the bound a deterministic function of the design and takes fewer steps, but its optimum fits
+that one sample. Either way the result is scored again on fresh draws. With ``--budget`` too, the
+screen and the final scoring use the chosen N* and M*, and the climb uses M* (unless
+``--optimize-n-inner`` is given) and, for ``fixed``, N*; the budget sets that split, not the job's
+total cost.
 
 Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_avg``,
 ``eigs_std``, ``eigs_lower``, ``eigs_upper`` under ``step_0``, plus ``allocation``, ``budget`` and
@@ -653,7 +654,7 @@ def main():
         action="store_true",
         help="Screen the pool with --optimize-n-inner inner draws, climb the PCE bound from its "
         "best designs over design_args' lower/upper/sum bounds, and score the optimum and its "
-        "starts on fresh draws with --n-inner. With --budget, every stage uses the chosen n_outer",
+        "starts on fresh draws with --n-inner",
     )
     parser.add_argument(
         "--optimize-starts", type=int, default=5, help="Best pool designs to start from"
@@ -669,15 +670,22 @@ def main():
         "--optimize-steps",
         type=int,
         default=None,
-        help="Maximum ascent steps per start (default 100; 200 with --optimize-method stochastic)",
+        help="Maximum ascent steps per start (default 200; 100 with --optimize-method fixed)",
     )
     parser.add_argument(
         "--optimize-method",
         choices=["fixed", "stochastic"],
-        default="fixed",
-        help="fixed: one draw of theta and noise for the whole climb, with a line search; "
-        "stochastic: fresh draws every step, projected Adam, and the second half's iterates "
-        "averaged",
+        default="stochastic",
+        help="stochastic: fresh draws every step, projected Adam, and the second half's iterates "
+        "averaged; fixed: one draw of theta and noise for the whole climb, with a line search "
+        "(fewer steps, but the optimum carries that draw's error)",
+    )
+    parser.add_argument(
+        "--optimize-n-outer",
+        type=int,
+        default=None,
+        help="Outer draws per climb step (default 2000; n_outer with --optimize-method fixed, "
+        "whose one draw sets the optimum's error)",
     )
     parser.add_argument(
         "--optimize-lr",
@@ -801,31 +809,30 @@ def main():
             def sample_prior(n):
                 return _sample_prior(experiment, n)
 
-            print(f"Optimizing from {len(starts)} pool designs over {region}", flush=True)
+            if args.optimize_n_outer is None:
+                fixed = args.optimize_method == "fixed"
+                args.optimize_n_outer = args.n_outer if fixed else 2000
+            print(
+                f"Optimizing ({args.optimize_method}) from {len(starts)} pool designs over "
+                f"{region}, {args.optimize_n_outer} x {args.optimize_n_inner} draws",
+                flush=True,
+            )
             t0 = time.time()
+            climb_args = (
+                experiment.likelihood,
+                sample_prior,
+                starts.to(torch.float64),
+                *region,
+                args.optimize_n_outer,
+                args.optimize_n_inner,
+                args.chunk_size,
+            )
             if args.optimize_method == "stochastic":
                 found, _ = optimize_designs_stochastic(
-                    experiment.likelihood,
-                    sample_prior,
-                    starts.to(torch.float64),
-                    *region,
-                    args.n_outer,
-                    args.optimize_n_inner,
-                    args.chunk_size,
-                    max_steps=args.optimize_steps,
-                    lr=args.optimize_lr,
+                    *climb_args, max_steps=args.optimize_steps, lr=args.optimize_lr
                 )
             else:
-                found, _ = optimize_designs(
-                    experiment.likelihood,
-                    sample_prior,
-                    starts.to(torch.float64),
-                    *region,
-                    args.n_outer,
-                    args.optimize_n_inner,
-                    args.chunk_size,
-                    max_steps=args.optimize_steps,
-                )
+                found, _ = optimize_designs(*climb_args, max_steps=args.optimize_steps)
             # Score the optimized designs and their starts on fresh draws: the optimization's own
             # draws flatter the optimum, and shared fresh draws pair the comparison.
             with torch.no_grad():
@@ -864,6 +871,7 @@ def main():
                 "sum_upper": region[3],
                 "method": args.optimize_method,
                 "steps": args.optimize_steps,
+                "n_outer": args.optimize_n_outer,
                 "n_inner": args.optimize_n_inner,
                 "score_n_inner": args.n_inner,
                 "runtime_s": opt_runtime,

@@ -505,9 +505,11 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
     ]
 
 
-def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch):
-    """--budget with --optimize: the pool screen, the climb and the final scoring all use the
-    pilot's chosen n_outer and n_inner."""
+@pytest.mark.parametrize("method", ["stochastic", "fixed"])
+def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
+    """--budget with --optimize: the pool screen and the final scoring use the pilot's chosen
+    n_outer and n_inner. The climb uses that n_inner, with 2000 fresh outer draws per step by
+    default, or the chosen n_outer for the fixed method."""
     import mlflow
 
     from bedcosmo import nmc
@@ -535,17 +537,20 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch):
         calls.append((n_outer, n_inner))
         return nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size)
 
-    optimize_designs = nmc.optimize_designs
+    name = "optimize_designs" if method == "fixed" else "optimize_designs_stochastic"
+    climb = getattr(nmc, name)
 
     def climb_spy(likelihood, sample_prior, starts, *region_and_sizes, **kwargs):
         climbs.append(tuple(region_and_sizes[4:6]))
-        return optimize_designs(likelihood, sample_prior, starts, *region_and_sizes, **kwargs)
+        return climb(likelihood, sample_prior, starts, *region_and_sizes, **kwargs)
 
     monkeypatch.setattr(nmc, "nmc_eig", spy)
-    monkeypatch.setattr(nmc, "optimize_designs", climb_spy)
+    monkeypatch.setattr(nmc, name, climb_spy)
     argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id, "--device"]
     argv += ["cpu", "--budget", "2e6", "--optimize", "--optimize-starts", "2"]
     argv += ["--optimize-steps", "2"]
+    if method == "fixed":  # stochastic is the default
+        argv += ["--optimize-method", "fixed"]
     monkeypatch.setattr("sys.argv", argv)
     nmc.main()
 
@@ -555,7 +560,10 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch):
     budget = eig_data["budget"]
     chosen = (budget["n_outer"], budget["n_inner"])
     assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen]
-    assert climbs == [chosen]
+    n_climb = budget["n_outer"] if method == "fixed" else 2000
+    assert climbs == [(n_climb, budget["n_inner"])]
+    assert eig_data["optimized"]["method"] == method
+    assert eig_data["optimized"]["n_outer"] == n_climb
     assert eig_data["optimized"]["n_inner"] == budget["n_inner"]
     assert eig_data["optimized"]["score_n_inner"] == budget["n_inner"]
 

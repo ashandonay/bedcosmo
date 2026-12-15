@@ -6,21 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.8.0] - 2026-12-11
+## [0.8.0] - 2026-12-14
 
 ### Added
 
-- `nmc --budget` now combines with `--optimize`. The pilot chooses n_outer and n_inner, and the pool
-  screen, the climb and the final scoring all use them; `--optimize-n-inner` still overrides the
-  inner draws of the screen and the climb (logged as `chosen_optimize_n_inner` when chosen).
-- `nmc --optimize-method stochastic`: climbs on fresh draws every step (projected Adam on the
-  gradient's feasible part, step `--optimize-lr`) and returns the average of the second half's
-  iterates, instead of fitting one draw of theta and noise. `eig_data`'s `optimized` block records
-  `method` and `steps`.
+- `nmc --budget` now combines with `--optimize`. The pilot chooses n_outer and n_inner for the pool
+  screen and the final scoring; the climb uses the same n_inner unless `--optimize-n-inner` is given
+  (logged as `chosen_optimize_n_inner` when chosen).
+- `nmc --optimize-method {stochastic,fixed}`. `stochastic` climbs on fresh draws every step (projected
+  Adam on the gradient's feasible part, step `--optimize-lr`) and returns the average of the second
+  half's iterates; `fixed` is the previous climb on one draw of theta and noise.
+- `nmc --optimize-n-outer`: outer draws per climb step (default 2000, or n_outer with `fixed`).
+  `eig_data`'s `optimized` block records `method`, `steps` and `n_outer`.
 
 ### Changed
 
-- `--optimize-n-inner` defaults to the chosen n_inner under `--budget` (still 100000 without it).
+- `nmc --optimize` climbs with the `stochastic` method by default, so existing commands find a slightly
+  different optimum and take longer; `--optimize-method fixed` restores the previous climb.
+- `--optimize-steps` defaults to 200 (100 with `fixed`), and `--optimize-n-inner` to the chosen n_inner
+  under `--budget` (still 100000 without it).
 
 ## [0.7.5] - 2026-12-11
 
