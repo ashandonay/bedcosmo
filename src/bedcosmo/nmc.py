@@ -50,11 +50,14 @@ T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTIO
 spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
 ``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
 
-Design optimization (``--optimize``, ``optimize_designs``): with the draws fixed, the pool-mean PCE
-bound is a deterministic, differentiable function of the design; projected gradient ascent climbs
-it from the best pool designs inside design_args' box and sum bounds (``design_region``,
-``project_designs``), and the result is scored again on fresh draws, since the optimization's own
-draws flatter it.
+Design optimization (``--optimize``): projected gradient ascent on the pool-mean PCE bound from
+well-separated designs in the pool's better half (``spread_starts``), inside design_args' box and sum bounds (``design_region``, ``project_designs``).
+By default (``optimize_designs_stochastic``) every step draws theta and noise afresh, the climb
+stops once every start has converged, and the last iterates are averaged. ``--optimize-method fixed`` (``optimize_designs``) draws them once, which
+makes the bound a deterministic function of the design and takes fewer steps, but its optimum fits
+that one sample. Either way the result is scored again on fresh draws. With ``--budget`` too, the
+screen and the final scoring use the chosen N* and M*, as does a ``fixed`` climb; a stochastic one
+keeps its own sizes per step. The budget sets that split, not the job's total cost.
 
 Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_avg``,
 ``eigs_std``, ``eigs_lower``, ``eigs_upper`` under ``step_0``, plus ``allocation``, ``budget`` and
@@ -452,6 +455,116 @@ def optimize_designs(
     return x, bound
 
 
+def spread_starts(designs, eigs, n_starts):
+    """Indices of ``n_starts`` well-separated designs from the better half of a scored pool.
+
+    The best design comes first; each later pick is the one farthest (Euclidean, design units) from
+    those already picked. The top designs alone are often neighbours, which climb to the same
+    local optimum and say nothing about whether there is another.
+
+    Args:
+        designs: (D, k) pool.
+        eigs: (D,) pool EIGs, in any unit.
+        n_starts: Number of starts, at most D.
+    """
+    order = np.argsort(-eigs)[: max(n_starts, math.ceil(len(eigs) / 2))]
+    picks = [order[0]]
+    while len(picks) < min(n_starts, len(order)):
+        gaps = np.linalg.norm(designs[order][:, None] - designs[picks][None], axis=-1).min(1)
+        gaps[np.isin(order, picks)] = -1.0
+        picks.append(order[np.argmax(gaps)])
+    return np.array(picks)
+
+
+# Steps per average in optimize_designs_stochastic's convergence test.
+CONVERGENCE_WINDOW = 25
+
+
+def optimize_designs_stochastic(
+    likelihood,
+    sample_prior,
+    starts,
+    lower,
+    upper,
+    sum_lower,
+    sum_upper,
+    n_outer,
+    n_inner,
+    chunk_size,
+    max_steps=200,
+    lr=0.02,
+):
+    """Maximize the PCE lower bound like ``optimize_designs``, but on fresh draws every step.
+
+    Each step draws new theta and noise, takes the bound's gradient on them, keeps its feasible part
+    (the direction a small projected step moves), and moves every start by projected Adam
+    (per-coordinate step about ``lr`` design units, decaying as 1 / sqrt(1 + step / 10)). No step is
+    accepted or rejected, since fresh draws make the bound noisy.
+
+    A start has converged once its mean position over the last ``CONVERGENCE_WINDOW`` steps is
+    within lr / 4 of its mean over the window before, in every coordinate. The climb stops one
+    window after the last start converges, or at ``max_steps``, and returns each start's average
+    over the last two windows (Polyak-Ruppert), which averages out the draws rather than fitting
+    one sample of them.
+
+    Args:
+        likelihood, sample_prior, starts, lower, upper, sum_lower, sum_upper, n_outer, n_inner,
+        chunk_size: as for ``optimize_designs``; n_outer and n_inner are drawn anew every step.
+        max_steps: Maximum gradient evaluations per start.
+        lr: Initial per-coordinate step, in design units.
+
+    Returns:
+        designs (D, k), the averaged iterates; their mean PCE bound (D,) in nats over the averaged
+        steps' fresh draws, evaluated at the iterates rather than at the average; and the number of
+        steps after which each start converged (a list, None for a start that never did).
+    """
+    x = project_designs(starts, lower, upper, sum_lower, sum_upper)
+    m, v = torch.zeros_like(x), torch.zeros_like(x)
+    # beta2 is far below Adam's usual 0.999: a start near a bound can have a huge first gradient,
+    # and a long memory of it keeps every later step tiny.
+    beta1, beta2 = 0.9, 0.9
+    iterates, bounds = [], []
+    converged_at = [None] * len(x)
+    window = CONVERGENCE_WINDOW
+    for i in range(max_steps):
+        outer = sample_prior(n_outer)
+        inner = [sample_prior(min(chunk_size, n_inner - s)) for s in range(0, n_inner, chunk_size)]
+        noise_seed = int(torch.randint(2**62, ()))
+        x_g = x.detach().requires_grad_(True)
+        bound = _nmc_bounds(likelihood, outer, inner, noise_seed, x_g)[0].mean(0)
+        (grad,) = torch.autograd.grad(bound.sum(), x_g)
+        # Adam's per-coordinate scaling would turn a gradient that raises every coordinate
+        # (more of everything is better) into a move the sum bound projects away entirely, so it
+        # works on the gradient's feasible part: the projected step's direction.
+        grad = project_designs(x + 1e-3 * grad, lower, upper, sum_lower, sum_upper) - x
+        m = beta1 * m + (1 - beta1) * grad
+        v = beta2 * v + (1 - beta2) * grad**2
+        m_hat, v_hat = m / (1 - beta1 ** (i + 1)), v / (1 - beta2 ** (i + 1))
+        step = lr / math.sqrt(1 + i / 10) * m_hat / (v_hat.sqrt() + 1e-12)
+        iterates.append(x)
+        bounds.append(bound.detach())
+        n_steps = i + 1
+        if n_steps >= 2 * window:
+            last = torch.stack(iterates[-window:]).mean(0)
+            previous = torch.stack(iterates[-2 * window : -window]).mean(0)
+            settled = ((last - previous).abs() < lr / 4).all(-1).tolist()
+            converged_at = [
+                n_steps if at is None and ok else at for at, ok in zip(converged_at, settled)
+            ]
+        n_converged = sum(at is not None for at in converged_at)
+        print(
+            f"step {i}: mean PCE {bound.detach().mean() / math.log(2):.4f} bits (fresh draws), "
+            f"max move {step.norm(dim=-1).max():.2e}, converged {n_converged}/{len(x)}",
+            flush=True,
+        )
+        if n_converged == len(x) and n_steps >= max(converged_at) + window:
+            break
+        x = project_designs(x + step, lower, upper, sum_lower, sum_upper)
+    # The region is convex, so the average of projected iterates is already inside it.
+    designs = torch.stack(iterates[-2 * window :]).mean(0)
+    return designs, torch.stack(bounds[-2 * window :]).mean(0), converged_at
+
+
 def design_region(design_args, provenance_path, device):
     """The region ``--optimize`` searches: (lower, upper, sum_lower, sum_upper) from design_args.
 
@@ -582,22 +695,50 @@ def main():
     parser.add_argument(
         "--optimize",
         action="store_true",
-        help="Screen the pool with --optimize-n-inner inner draws, climb the PCE bound from its "
-        "best designs over design_args' lower/upper/sum bounds, and score the optimum and its "
+        help="Screen the pool, climb the PCE bound from well-separated designs in its better half "
+        "over design_args' lower/upper/sum bounds, and score the optimum and its "
         "starts on fresh draws with --n-inner",
     )
     parser.add_argument(
-        "--optimize-starts", type=int, default=5, help="Best pool designs to start from"
+        "--optimize-starts",
+        type=int,
+        default=5,
+        help="Starting designs: the pool's best, then the most widely separated of its better half",
     )
     parser.add_argument(
         "--optimize-n-inner",
         type=int,
-        default=100_000,
+        default=None,
         help="Inner draws for the pool screen and while optimizing (the final scoring uses "
-        "--n-inner)",
+        "--n-inner). Default: 25000 per climb step (with --optimize-method fixed, the screen's), "
+        "and 100000 for the screen, or the chosen n_inner with --budget",
     )
     parser.add_argument(
-        "--optimize-steps", type=int, default=100, help="Maximum ascent steps per start"
+        "--optimize-steps",
+        type=int,
+        default=None,
+        help="Maximum ascent steps per start (default 200; 100 with --optimize-method fixed)",
+    )
+    parser.add_argument(
+        "--optimize-method",
+        choices=["fixed", "stochastic"],
+        default="stochastic",
+        help="stochastic: fresh draws every step, projected Adam until every start converges, "
+        "and the last iterates averaged; fixed: one draw of theta and noise for the whole climb, with a line search "
+        "(fewer steps, but the optimum carries that draw's error)",
+    )
+    parser.add_argument(
+        "--optimize-n-outer",
+        type=int,
+        default=None,
+        help="Outer draws per climb step (default 2000; n_outer with --optimize-method fixed, "
+        "whose one draw sets the optimum's error)",
+    )
+    parser.add_argument(
+        "--optimize-lr",
+        type=float,
+        default=0.02,
+        help="Initial per-coordinate step, in design units, for --optimize-method stochastic",
     )
     args, _ = parser.parse_known_args()
     config = load_train_config(args.cosmo_exp, args.cosmo_model)
@@ -605,8 +746,8 @@ def main():
     args, unknown = parser.parse_known_args()
     if args.budget is not None and (args.n_outer is not None or args.n_inner is not None):
         raise ValueError("--budget chooses n_outer and n_inner; drop --n-outer/--n-inner")
-    if args.budget is not None and args.optimize:
-        raise ValueError("--budget does not combine with --optimize")
+    if args.optimize_steps is None:
+        args.optimize_steps = 200 if args.optimize_method == "stochastic" else 100
     if args.budget is None:
         args.n_outer = 2000 if args.n_outer is None else args.n_outer
         args.n_inner = 1_000_000 if args.n_inner is None else args.n_inner
@@ -662,7 +803,12 @@ def main():
                 f"n_inner={args.n_inner}; predicted error {p['rmse_opt']:.4f} bits.",
                 flush=True,
             )
-        pool_n_inner = args.optimize_n_inner if args.optimize else args.n_inner
+        pool_n_inner = args.n_inner
+        if args.optimize:
+            if args.optimize_n_inner is not None:
+                pool_n_inner = args.optimize_n_inner
+            elif args.budget is None:
+                pool_n_inner = 100_000
         print(
             f"NMC EIG: {len(experiment.designs)} designs, n_outer={args.n_outer}, "
             f"n_inner={pool_n_inner}, device={device}",
@@ -703,24 +849,46 @@ def main():
                 run_args["design_args"], f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}", device
             )
             starts = experiment.designs[
-                torch.as_tensor(np.argsort(-eigs_avg)[: args.optimize_starts])
+                torch.as_tensor(spread_starts(designs, eigs_avg, args.optimize_starts))
             ]
 
             def sample_prior(n):
                 return _sample_prior(experiment, n)
 
-            print(f"Optimizing from {len(starts)} pool designs over {region}", flush=True)
+            fixed = args.optimize_method == "fixed"
+            if args.optimize_n_outer is None:
+                args.optimize_n_outer = args.n_outer if fixed else 2000
+            if args.optimize_n_inner is None:
+                args.optimize_n_inner = pool_n_inner if fixed else 25_000
+            print(
+                f"Optimizing ({args.optimize_method}) from {len(starts)} pool designs over "
+                f"{region}, {args.optimize_n_outer} x {args.optimize_n_inner} draws",
+                flush=True,
+            )
             t0 = time.time()
-            found, _ = optimize_designs(
+            climb_args = (
                 experiment.likelihood,
                 sample_prior,
                 starts.to(torch.float64),
                 *region,
-                args.n_outer,
+                args.optimize_n_outer,
                 args.optimize_n_inner,
                 args.chunk_size,
-                max_steps=args.optimize_steps,
             )
+            converged_at = None
+            if fixed:
+                found, _ = optimize_designs(*climb_args, max_steps=args.optimize_steps)
+            else:
+                found, _, converged_at = optimize_designs_stochastic(
+                    *climb_args, max_steps=args.optimize_steps, lr=args.optimize_lr
+                )
+                unconverged = [k for k, at in enumerate(converged_at) if at is None]
+                if unconverged:
+                    print(
+                        f"WARNING: starts {unconverged} had not converged after "
+                        f"{args.optimize_steps} steps; raise --optimize-steps",
+                        flush=True,
+                    )
             # Score the optimized designs and their starts on fresh draws: the optimization's own
             # draws flatter the optimum, and shared fresh draws pair the comparison.
             with torch.no_grad():
@@ -739,6 +907,14 @@ def main():
             i_found = int(np.argmax(opt_mid[:, :n_found].mean(0)))
             i_start = n_found + int(np.argmax(opt_mid[:, n_found:].mean(0)))
             gain = opt_mid[:, i_found] - opt_mid[:, i_start]
+            endpoint_spread = float((found.max(0).values - found.min(0).values).max())
+            if endpoint_spread > 0.02:
+                print(
+                    f"WARNING: the starts ended up to {endpoint_spread:.3f} apart in a design "
+                    "coordinate: a local optimum, a flat direction or an unfinished climb. Compare "
+                    "eig_data's optimized designs and their EIGs",
+                    flush=True,
+                )
             optimized = {
                 "starts": starts.cpu().numpy().tolist(),
                 "designs": found.cpu().numpy().tolist(),
@@ -757,6 +933,13 @@ def main():
                 "upper": region[1].cpu().numpy().tolist(),
                 "sum_lower": region[2],
                 "sum_upper": region[3],
+                "method": args.optimize_method,
+                "steps": args.optimize_steps,
+                # Steps after which each start converged, None if it never did (stochastic only).
+                "converged_at": converged_at,
+                # Largest difference between the starts' endpoints in any coordinate.
+                "endpoint_spread": endpoint_spread,
+                "n_outer": args.optimize_n_outer,
                 "n_inner": args.optimize_n_inner,
                 "score_n_inner": args.n_inner,
                 "runtime_s": opt_runtime,
