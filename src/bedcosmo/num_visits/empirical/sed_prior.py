@@ -187,7 +187,12 @@ def download_release_prior(name: str) -> Path:
     with tempfile.TemporaryDirectory(dir=cache) as temporary:
         temporary = Path(temporary)
         archive_path = temporary / "prior.zip"
-        print(f"Downloading empirical prior {name} from {url}", file=sys.stderr, flush=True)
+        print(
+            f"Downloading empirical prior {name} from {url}\n"
+            f"Prior cache destination: {root}",
+            file=sys.stderr,
+            flush=True,
+        )
         urllib.request.urlretrieve(url, archive_path)
         digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
         if digest != RELEASE_PRIORS[name]:

@@ -56,7 +56,9 @@ def test_release_prior_download_and_cache(monkeypatch, tmp_path, name, capsys):
     }}
     monkeypatch.setattr(JointPriorFlow, "load", lambda path: SimpleNamespace(metadata=metadata))
     args = named_empirical_prior_args(name)
-    assert f"Downloading empirical prior {name}" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert f"Downloading empirical prior {name}" in message
+    assert f"Prior cache destination: {args['prior_dir']}" in message
     artifacts = tmp_path / "run"
     snapshot_sed_prior(args, artifacts)
     assert (artifacts / "empirical" / JOINT_SPLINE_PRIOR_FILENAME).read_bytes() == b"checkpoint"

@@ -11,7 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - NumVisits downloads versioned DESI4, DESI6, and DESI8 joint-spline priors on first use. Fitted priors in scratch take precedence.
-- The launcher reports when it downloads a prebuilt empirical prior.
+- The launcher reports when it downloads a prebuilt empirical prior and shows its cache destination.
 
 ## [0.10.0] - 2026-12-15
 
