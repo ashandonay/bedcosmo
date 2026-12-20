@@ -21,7 +21,8 @@ The default `desi8` downloads a fitted joint spline on first use when
 there is no fitted `desi8` under `$SCRATCH/bedcosmo/num_visits/empirical_prior/`
 (or under `~/scratch` when `SCRATCH` is unset). The same applies to `desi4`
 and `desi6`. The archives are cached in `empirical_prior/.release-v1/` and
-include the matching template bank, fit inputs, and build provenance.
+include the matching template bank, fit inputs, and build provenance. The
+launcher prints a message when a download starts.
 Use of this prior in publications requires the DESI DR1 citation and
 [DESI acknowledgment](https://data.desi.lbl.gov/doc/acknowledgments/).
 

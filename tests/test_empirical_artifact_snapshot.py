@@ -30,7 +30,7 @@ def _write_template_bank(prior_dir: Path) -> None:
 
 
 @pytest.mark.parametrize("name", ["desi4", "desi6", "desi8"])
-def test_release_prior_download_and_cache(monkeypatch, tmp_path, name):
+def test_release_prior_download_and_cache(monkeypatch, tmp_path, name, capsys):
     from bedcosmo.num_visits.empirical import sed_prior
 
     monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
@@ -56,11 +56,13 @@ def test_release_prior_download_and_cache(monkeypatch, tmp_path, name):
     }}
     monkeypatch.setattr(JointPriorFlow, "load", lambda path: SimpleNamespace(metadata=metadata))
     args = named_empirical_prior_args(name)
+    assert f"Downloading empirical prior {name}" in capsys.readouterr().err
     artifacts = tmp_path / "run"
     snapshot_sed_prior(args, artifacts)
     assert (artifacts / "empirical" / JOINT_SPLINE_PRIOR_FILENAME).read_bytes() == b"checkpoint"
     assert (artifacts / "empirical" / "templates" / f"{name}.param").is_file()
     assert named_empirical_prior_args(name)["prior_dir"] == args["prior_dir"]
+    assert "Downloading empirical prior" not in capsys.readouterr().err
     assert len(calls) == 1
 
 
