@@ -263,9 +263,14 @@ Either way, training draws from a GPU-resident pool of prior samples (drawn from
 
 ### Select an empirical prior
 
-Pass the build directory name under `$SCRATCH/bedcosmo/num_visits/empirical_prior/`.
-With `SCRATCH` unset the launcher uses `~/scratch`. If you omit `--prior`, it
-selects `desi8`. The default density is the joint spline when present and the
+Run `./submit.sh train num_visits empirical` to use the prebuilt DESI8
+joint spline without downloading spectra or fitting a prior. DESI4, DESI6 and
+DESI8 download from the versioned release on first use and are cached under
+`$SCRATCH/bedcosmo/num_visits/empirical_prior/.release-v1/`.
+Select another prior with `--prior <name>`. Fitted builds under
+`$SCRATCH/bedcosmo/num_visits/empirical_prior/` take precedence, including a
+local `desi8`. With `SCRATCH` unset the launcher uses `~/scratch`.
+The default density is the joint spline when present and the
 ILR KDE otherwise. The spline uses `MaskNSF` and `transform_input: true` by
 default. Its fitted artifact defines the physical fraction names, `log_c_scale`,
 and `z`, with exact inactive zeros and singleton atoms.

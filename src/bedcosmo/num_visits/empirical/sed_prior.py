@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import sys
+import tempfile
+import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -163,11 +168,69 @@ def resolve_runtime_prior_root(
     return resolve_prior_dir(prior_dir=prior_dir)
 
 
+RELEASE_PRIORS = {
+    "desi4": "5b502a4382148c0e5545755b5047f7432c538a967692846ac9a8ddc468f74bf2",
+    "desi6": "093003b51561d4c349e6865cab8b655e2a720e908a4022eda7f4342aeb2d6777",
+    "desi8": "75e85d7ece6842f87d40ea70c241f234164d9d4de036f55fe7b179a72c1e96cf",
+}
+PRIOR_RELEASE_URL = "https://github.com/ashandonay/bedcosmo/releases/download/empirical-priors-v1"
+
+
+def download_release_prior(name: str) -> Path:
+    """Download and verify a versioned prior into the scratch cache."""
+    cache = get_prior_build_dir(f"{EMPIRICAL_PRIOR_ROOT_DIR}/.release-v1").resolve()
+    root = cache / name
+    if root.is_dir():
+        return root
+    cache.mkdir(parents=True, exist_ok=True)
+    url = f"{PRIOR_RELEASE_URL}/{name}-v1.zip"
+    with tempfile.TemporaryDirectory(dir=cache) as temporary:
+        temporary = Path(temporary)
+        archive_path = temporary / "prior.zip"
+        print(
+            f"Downloading empirical prior {name} from {url}\n"
+            f"Prior cache destination: {root}",
+            file=sys.stderr,
+            flush=True,
+        )
+        urllib.request.urlretrieve(url, archive_path)
+        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        if digest != RELEASE_PRIORS[name]:
+            raise ValueError(f"Checksum mismatch for empirical prior {name}")
+        unpacked = temporary / "prior"
+        unpacked.mkdir()
+        with zipfile.ZipFile(archive_path) as archive:
+            for entry in archive.infolist():
+                path = Path(entry.filename)
+                if path.is_absolute() or ".." in path.parts:
+                    raise ValueError(f"Invalid path in empirical prior archive: {entry.filename}")
+            archive.extractall(unpacked)
+        required = [
+            unpacked / JOINT_SPLINE_PRIOR_FILENAME,
+            unpacked / "joint_kde_fit.npz",
+            unpacked / "build_provenance.json",
+            unpacked / "templates" / f"{name}.param",
+        ]
+        if not all(path.is_file() for path in required):
+            raise ValueError(f"Empirical prior archive {name} is incomplete")
+        try:
+            unpacked.rename(root)
+        except FileExistsError:
+            if not root.is_dir():
+                raise
+    return root
+
+
 def named_empirical_prior_args(name: str, overrides: dict | None = None) -> dict:
-    """Resolve a built prior by name, with the fitted artifact as its source of metadata."""
+    """Resolve a local fitted prior or a versioned release prior by name."""
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
         raise ValueError("--prior must be an empirical build name, such as desi8 or eazy6")
     root = get_prior_build_dir(f"{EMPIRICAL_PRIOR_ROOT_DIR}/{name}").resolve()
+    if name in RELEASE_PRIORS and not any(
+        (root / filename).is_file()
+        for filename in (JOINT_SPLINE_PRIOR_FILENAME, SED_PRIOR_KDE_NATIVE_FILENAME)
+    ):
+        root = download_release_prior(name)
     config = root / "prior_args.yaml"
     args = yaml.safe_load(config.read_text()) if config.is_file() else None
     if args is None:
@@ -183,7 +246,10 @@ def named_empirical_prior_args(name: str, overrides: dict | None = None) -> dict
     spline = root / JOINT_SPLINE_PRIOR_FILENAME
     kde = root / SED_PRIOR_KDE_NATIVE_FILENAME
     if not spline.is_file() and not kde.is_file():
-        raise FileNotFoundError(f"No fitted empirical prior in {root}; run the empirical build_prior command first")
+        raise FileNotFoundError(
+            f"No fitted empirical prior in {root}; "
+            "or run the empirical build_prior command for a custom prior"
+        )
     density = normalize_prior_source(
         overrides.get("density_type", "joint_pattern_flow" if spline.is_file() else PRIOR_SOURCE_KDE)
     )
