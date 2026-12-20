@@ -1,15 +1,20 @@
-"""Tests for freezing empirical KDE artifacts into MLflow run directories."""
+"""Tests for selecting and freezing empirical priors into MLflow run directories."""
 
 from __future__ import annotations
 
+import hashlib
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from bedcosmo.num_visits.empirical.paths import JOINT_SPLINE_PRIOR_FILENAME
 from bedcosmo.num_visits.empirical.sed_prior import (
     SED_PRIOR_KDE_GAUSSIANIZED_FILENAME,
     SED_PRIOR_KDE_NATIVE_FILENAME,
     copy_sed_prior_artifacts,
+    named_empirical_prior_args,
     resolve_prior_dir,
     resolve_runtime_prior_root,
     sed_prior_kde_artifact_path,
@@ -22,6 +27,58 @@ def _write_template_bank(prior_dir: Path) -> None:
     templates.mkdir(parents=True)
     (templates / "component_01.dat").write_text("1000 1\n")
     (templates / "test.param").write_text("1 component_01.dat 1.0\n")
+
+
+@pytest.mark.parametrize("name", ["desi4", "desi6", "desi8"])
+def test_release_prior_download_and_cache(monkeypatch, tmp_path, name):
+    from bedcosmo.num_visits.empirical import sed_prior
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
+    archive_path = tmp_path / "prior.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("joint_spline_prior.pt", b"checkpoint")
+        archive.writestr("joint_kde_fit.npz", b"fit")
+        archive.writestr("build_provenance.json", "{}")
+        archive.writestr(f"templates/{name}.param", "template")
+    monkeypatch.setitem(sed_prior.RELEASE_PRIORS, name, hashlib.sha256(archive_path.read_bytes()).hexdigest())
+    calls = []
+
+    def download(url, destination):
+        calls.append(url)
+        Path(destination).write_bytes(archive_path.read_bytes())
+
+    monkeypatch.setattr(sed_prior.urllib.request, "urlretrieve", download)
+    from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow
+
+    metadata = {"build_provenance": {
+        "template": {"template_param": f"{name}.param"},
+        "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
+    }}
+    monkeypatch.setattr(JointPriorFlow, "load", lambda path: SimpleNamespace(metadata=metadata))
+    args = named_empirical_prior_args(name)
+    artifacts = tmp_path / "run"
+    snapshot_sed_prior(args, artifacts)
+    assert (artifacts / "empirical" / JOINT_SPLINE_PRIOR_FILENAME).read_bytes() == b"checkpoint"
+    assert (artifacts / "empirical" / "templates" / f"{name}.param").is_file()
+    assert named_empirical_prior_args(name)["prior_dir"] == args["prior_dir"]
+    assert len(calls) == 1
+
+
+def test_local_desi8_takes_precedence(monkeypatch, tmp_path):
+    from bedcosmo.num_visits.empirical import sed_prior
+    from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    local = tmp_path / "bedcosmo/num_visits/empirical_prior/desi8"
+    local.mkdir(parents=True)
+    (local / JOINT_SPLINE_PRIOR_FILENAME).write_bytes(b"local")
+    metadata = {"build_provenance": {
+        "template": {"template_param": "desi8.param"},
+        "coefficient_scale": {"runtime_flux_unit_scale_cgs": 1e-17},
+    }}
+    monkeypatch.setattr(JointPriorFlow, "load", lambda path: SimpleNamespace(metadata=metadata))
+    monkeypatch.setattr(sed_prior, "download_release_prior", lambda name: pytest.fail("unexpected download"))
+    assert named_empirical_prior_args("desi8")["prior_dir"] == str(local)
 
 
 def test_resolve_prior_dir_null_uses_default(
