@@ -75,19 +75,7 @@ def desi_covariance(experiment):
     """DESI DR1's published covariance in the experiment's data basis."""
     if experiment.analysis == "bao":
         return experiment.ref_cov
-    from tracer_forecast_emulator.shapefit import desi_reference
-
-    # desi_shapefit_to_targets rescales each of DESI's (D_V/r_d, D_H/D_M, f sigma_s8, m)
-    # and keeps m, so the covariance transforms by that diagonal Jacobian. f_sigmar's
-    # factor (our fiducial f_sigmar over Table 11's f sigma_s8) is central / measured.
-    central = experiment.central_val.cpu().numpy().reshape(len(experiment.shapefit_bins), -1)
-    blocks = []
-    for b, tracer_bin in enumerate(experiment.shapefit_bins):
-        _, measured, cov = desi_reference.datavector(tracer_bin)
-        fid = desi_reference.published_fiducial(tracer_bin)
-        jac = np.array([1 / fid["DV_over_rd"], 1 / fid["DH_over_DM"], central[b, 2] / measured[2], 1.0])
-        blocks.append(cov * np.outer(jac, jac))
-    return block_diag(*blocks)
+    return block_diag(*experiment.desi_shapefit_covariance_blocks())
 
 
 def _rows(experiment):

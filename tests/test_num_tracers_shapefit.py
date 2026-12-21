@@ -216,7 +216,6 @@ def test_split_param_pair_handles_underscored_names():
 
 
 @pytest.mark.parametrize("override", [
-    {"likelihood_mode": "scaling"},
     {"vary_z_eff": True},
     {"emulator_sqrtn_ref": "sampled"},
 ])
@@ -301,6 +300,25 @@ def test_desi_covariance_in_emulator_basis(exp):
     d, d_desi = np.sqrt(np.diag(block)), np.sqrt(np.diag(desi))
     np.testing.assert_allclose(block / np.outer(d, d), desi / np.outer(d_desi, d_desi))
     assert np.all(cov[4 * i:4 * i + 4, :4 * i] == 0)          # bins are independent
+
+
+def test_scaling_mode_rescales_desi_covariance(exp):
+    from bedcosmo.num_tracers.covariance_fiducials import desi_covariance
+
+    scaling = _make_exp(likelihood_mode="scaling")
+    assert set(scaling._shapefit_emulators) == {"mean"}                # no covariance network is loaded
+    nominal = scaling.nominal_design.double()
+    designs = torch.stack([nominal, nominal * torch.tensor([1.0, 2.0, 1.0, 0.25])]).unsqueeze(0)
+    params = scaling._shapefit_parameters(scaling._SHAPEFIT_FIDUCIAL)
+    mean, cov = scaling.likelihood(params, designs)
+    desi = desi_covariance(exp)
+    np.testing.assert_allclose(cov[0, 0].numpy(), desi, rtol=1e-6)     # DESI's at the nominal design
+    # Variance goes as 1/N: LRG bins halve, QSO quadruples, BGS and ELG2 stay.
+    for tracer_bin, factor in {"BGS": 1.0, "LRG1": 0.5, "LRG2": 0.5, "LRG3": 0.5, "ELG2": 1.0, "QSO": 4.0}.items():
+        s = slice(4 * scaling.shapefit_bins.index(tracer_bin), 4 * scaling.shapefit_bins.index(tracer_bin) + 4)
+        np.testing.assert_allclose(cov[0, 1, s, s].numpy(), factor * desi[s, s], rtol=1e-6)
+    mean_emulator, _ = exp.likelihood(params, designs)
+    assert torch.equal(mean, mean_emulator)
 
 
 def test_shapefit_covariance_fiducials_figure(tmp_path):
