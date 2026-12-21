@@ -17,6 +17,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `NumTracers.desi_shapefit_covariance_blocks()` returns those DESI blocks; `covariance_fiducials.desi_covariance` now
   uses it.
 
+### Fixed
+
+- `experiments/num_tracers/README.md`: the ShapeFit emulator versions (mean `v3`, covar `v1`) and the emulator-mode
+  sigma ratios at 1.2x nominal, re-measured with 0.11.0's `v1` networks, replace values from earlier networks.
+
 ## [0.11.0] - 2026-12-20
 
 ### Changed
