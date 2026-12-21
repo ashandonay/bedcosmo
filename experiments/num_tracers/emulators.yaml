@@ -27,12 +27,12 @@ bao:
         QSO: config/v6_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
       fourier:
-        BGS: fourier/v3_sigma_hrdrag_scaled/BGS.pt
-        LRG1: fourier/v3_sigma_hrdrag_scaled/LRG1.pt
-        LRG2: fourier/v3_sigma_hrdrag_scaled/LRG2.pt
-        LRG3_ELG1: fourier/v3_sigma_hrdrag_scaled/LRG3_ELG1.pt
-        ELG2: fourier/v3_sigma_hrdrag_scaled/ELG2.pt
-        QSO: fourier/v3_sigma_hrdrag_scaled/QSO.pt
+        BGS: fourier/v1_sigma_hrdrag_scaled/BGS.pt
+        LRG1: fourier/v1_sigma_hrdrag_scaled/LRG1.pt
+        LRG2: fourier/v1_sigma_hrdrag_scaled/LRG2.pt
+        LRG3_ELG1: fourier/v1_sigma_hrdrag_scaled/LRG3_ELG1.pt
+        ELG2: fourier/v1_sigma_hrdrag_scaled/ELG2.pt
+        QSO: fourier/v1_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
     # The extended models reuse base's checkpoints, which take (N_tracers, Om, hrdrag). That is exact under
     # emulator_covariance 'fiducial' (or a dict that moves only Om/hrdrag): the covariance is then fixed at a
@@ -49,12 +49,12 @@ bao:
         QSO: ../base/config/v6_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
       fourier:
-        BGS: ../base/fourier/v3_sigma_hrdrag_scaled/BGS.pt
-        LRG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG1.pt
-        LRG2: ../base/fourier/v3_sigma_hrdrag_scaled/LRG2.pt
-        LRG3_ELG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG3_ELG1.pt
-        ELG2: ../base/fourier/v3_sigma_hrdrag_scaled/ELG2.pt
-        QSO: ../base/fourier/v3_sigma_hrdrag_scaled/QSO.pt
+        BGS: ../base/fourier/v1_sigma_hrdrag_scaled/BGS.pt
+        LRG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG1.pt
+        LRG2: ../base/fourier/v1_sigma_hrdrag_scaled/LRG2.pt
+        LRG3_ELG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG3_ELG1.pt
+        ELG2: ../base/fourier/v1_sigma_hrdrag_scaled/ELG2.pt
+        QSO: ../base/fourier/v1_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
     base_w:
       config:
@@ -66,12 +66,12 @@ bao:
         QSO: ../base/config/v6_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
       fourier:
-        BGS: ../base/fourier/v3_sigma_hrdrag_scaled/BGS.pt
-        LRG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG1.pt
-        LRG2: ../base/fourier/v3_sigma_hrdrag_scaled/LRG2.pt
-        LRG3_ELG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG3_ELG1.pt
-        ELG2: ../base/fourier/v3_sigma_hrdrag_scaled/ELG2.pt
-        QSO: ../base/fourier/v3_sigma_hrdrag_scaled/QSO.pt
+        BGS: ../base/fourier/v1_sigma_hrdrag_scaled/BGS.pt
+        LRG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG1.pt
+        LRG2: ../base/fourier/v1_sigma_hrdrag_scaled/LRG2.pt
+        LRG3_ELG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG3_ELG1.pt
+        ELG2: ../base/fourier/v1_sigma_hrdrag_scaled/ELG2.pt
+        QSO: ../base/fourier/v1_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
     base_w_wa:
       config:
@@ -83,12 +83,12 @@ bao:
         QSO: ../base/config/v6_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
       fourier:
-        BGS: ../base/fourier/v3_sigma_hrdrag_scaled/BGS.pt
-        LRG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG1.pt
-        LRG2: ../base/fourier/v3_sigma_hrdrag_scaled/LRG2.pt
-        LRG3_ELG1: ../base/fourier/v3_sigma_hrdrag_scaled/LRG3_ELG1.pt
-        ELG2: ../base/fourier/v3_sigma_hrdrag_scaled/ELG2.pt
-        QSO: ../base/fourier/v3_sigma_hrdrag_scaled/QSO.pt
+        BGS: ../base/fourier/v1_sigma_hrdrag_scaled/BGS.pt
+        LRG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG1.pt
+        LRG2: ../base/fourier/v1_sigma_hrdrag_scaled/LRG2.pt
+        LRG3_ELG1: ../base/fourier/v1_sigma_hrdrag_scaled/LRG3_ELG1.pt
+        ELG2: ../base/fourier/v1_sigma_hrdrag_scaled/ELG2.pt
+        QSO: ../base/fourier/v1_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: ../base/lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
     base_omegak_w_wa:
       config:
@@ -102,12 +102,12 @@ bao:
       # Native extended-model emulator, trained on (N_tracers, Om, Ok, w0, wa, hrdrag), so it
       # follows the sampled Ok/w0/wa under emulator_covariance 'cosmology' too.
       fourier:
-        BGS: fourier/v4_sigma_hrdrag_scaled_cap100/BGS.pt
-        LRG1: fourier/v4_sigma_hrdrag_scaled_cap100/LRG1.pt
-        LRG2: fourier/v4_sigma_hrdrag_scaled_cap100/LRG2.pt
-        LRG3_ELG1: fourier/v4_sigma_hrdrag_scaled_cap100/LRG3_ELG1.pt
-        ELG2: fourier/v4_sigma_hrdrag_scaled_cap100/ELG2.pt
-        QSO: fourier/v4_sigma_hrdrag_scaled_cap100/QSO.pt
+        BGS: fourier/v1_sigma_hrdrag_scaled/BGS.pt
+        LRG1: fourier/v1_sigma_hrdrag_scaled/LRG1.pt
+        LRG2: fourier/v1_sigma_hrdrag_scaled/LRG2.pt
+        LRG3_ELG1: fourier/v1_sigma_hrdrag_scaled/LRG3_ELG1.pt
+        ELG2: fourier/v1_sigma_hrdrag_scaled/ELG2.pt
+        QSO: fourier/v1_sigma_hrdrag_scaled/QSO.pt
         Lya_QSO: lya/v1_sigma_hrdrag_scaled/Lya_QSO.pt
 shapefit:
   dr1:
@@ -120,12 +120,12 @@ shapefit:
         ELG2: mean/v3/ELG2.pt
         QSO: mean/v3/QSO.pt
       covar:
-        BGS: covar/v3/BGS.pt
-        LRG1: covar/v3/LRG1.pt
-        LRG2: covar/v3/LRG2.pt
-        LRG3: covar/v3/LRG3.pt
-        ELG2: covar/v3/ELG2.pt
-        QSO: covar/v3/QSO.pt
+        BGS: covar/v1/BGS.pt
+        LRG1: covar/v1/LRG1.pt
+        LRG2: covar/v1/LRG2.pt
+        LRG3: covar/v1/LRG3.pt
+        ELG2: covar/v1/ELG2.pt
+        QSO: covar/v1/QSO.pt
     # Native networks taking w0 and wa as inputs, so the covariance follows them under
     # emulator_covariance 'cosmology' too.
     base_w_wa:
@@ -137,9 +137,9 @@ shapefit:
         ELG2: mean/v3/ELG2.pt
         QSO: mean/v3/QSO.pt
       covar:
-        BGS: covar/v3/BGS.pt
-        LRG1: covar/v3/LRG1.pt
-        LRG2: covar/v3/LRG2.pt
-        LRG3: covar/v3/LRG3.pt
-        ELG2: covar/v3/ELG2.pt
-        QSO: covar/v3/QSO.pt
+        BGS: covar/v1/BGS.pt
+        LRG1: covar/v1/LRG1.pt
+        LRG2: covar/v1/LRG2.pt
+        LRG3: covar/v1/LRG3.pt
+        ELG2: covar/v1/ELG2.pt
+        QSO: covar/v1/QSO.pt

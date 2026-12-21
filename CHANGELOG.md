@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.11.0] - 2026-12-20
+
+### Changed
+
+- **num_tracers emulators → tracer-forecast-emulator 0.7.x `v1`.** Every emulator that predicts a forecast
+  covariance is swapped for the `v1` networks: trained on 20,000-row prior-box sets whose labels take the galaxy
+  bias from DR1's measured clustering (N enters only through shot noise) and, for BAO, hold σ8 at its fiducial
+  value.
+  - BAO `base` fourier: `v3_sigma_hrdrag_scaled` → `v1_sigma_hrdrag_scaled` (also used by the extended models that
+    reuse `base`'s networks).
+  - BAO `base_omegak_w_wa` fourier: `v4_sigma_hrdrag_scaled_cap100` → `v1_sigma_hrdrag_scaled`. These networks
+    carry no σ cap.
+  - Lyα (`base` and `base_omegak_w_wa`): same path, `lya/v1_sigma_hrdrag_scaled`, now holding the new networks.
+  - ShapeFit `base` and `base_w_wa` covar: `v3` → `v1`. ShapeFit `mean` and the BAO `config` networks are
+    unchanged.
+- The previous networks were trained on tempered-prior data with the earlier bias rule; away from DR1's
+  tracer counts they differ from the new labels by tens of percent. Runs that load these emulators now compute
+  different likelihood covariances wherever N_tracers or the cosmology moves away from the fiducial.
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
