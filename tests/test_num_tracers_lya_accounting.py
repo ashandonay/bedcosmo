@@ -211,7 +211,7 @@ def test_design_tool_nominal_matches_the_experiment(accounting):
 # ---------------------------------------------------------------- Lya_QSO tables
 _TABLE_PATH = os.path.join(
     os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "bao", "models",
-    "dr1", "base", "lya", "v3_absolute", "Lya_QSO.npz")
+    "dr1", "base", "lya", "v4_absolute", "Lya_QSO.npz")
 
 
 def _as_fallback(exp):

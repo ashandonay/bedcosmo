@@ -24,6 +24,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The previous networks were trained on tempered-prior data with the earlier bias rule; away from DR1's
   tracer counts they differ from the new labels by tens of percent. Runs that load these emulators now compute
   different likelihood covariances wherever N_tracers or the cosmology moves away from the fiducial.
+- `tests/test_num_tracers_lya_accounting.py` compares the Lyα network with the fiducial table `lya/v4_absolute`,
+  built from the current Lyα forecast (`v3_absolute` predates it by 0.5% in σ(D_M/r_d)).
 
 ## [0.10.0] - 2026-12-15
 
