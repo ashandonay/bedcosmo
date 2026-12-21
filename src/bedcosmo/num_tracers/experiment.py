@@ -234,11 +234,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 "emulator_covariance must be 'cosmology', 'fiducial' or a {parameter: value} "
                 f"dict; got {emulator_covariance!r}.")
         if self.analysis == "shapefit":
-            # ShapeFit has no DESI covariance to rescale and its emulators already
-            # derive z_eff(N) internally, so the BAO-only switches have no meaning here.
-            if likelihood_mode != "emulator":
-                raise ValueError(
-                    f"analysis='shapefit' requires likelihood_mode='emulator'; got {likelihood_mode!r}.")
+            # The ShapeFit emulators already derive z_eff(N) internally, so the BAO-only
+            # switches have no meaning here.
             for name, value in (("vary_z_eff", vary_z_eff), ("apply_desi_syst", apply_desi_syst),
                                 ("emulator_sqrtn_ref", emulator_sqrtn_ref)):
                 if value:
@@ -2603,7 +2600,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         self._shapefit_n_offset = offset * self.nominal_total_obs
 
         self._shapefit_emulators = {}
-        for quantity in self._SHAPEFIT_QUANTITIES:
+        for quantity in self._SHAPEFIT_QUANTITIES if self.likelihood_mode == "emulator" else ("mean",):
             if emu_dir is not None and os.path.isdir(emu_dir):
                 paths = {tb: os.path.join(emu_dir, quantity, f"{tb}.pt") for tb in self.shapefit_bins}
             else:
@@ -2613,8 +2610,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             if missing or set(paths) != set(self.shapefit_bins):
                 raise ValueError(
                     f"shapefit {quantity} emulators must cover exactly {self.shapefit_bins} "
-                    f"(no null fallback: there is no DESI ShapeFit covariance to fall back to); "
-                    f"got {paths}.")
+                    f"(no null fallback); got {paths}.")
             self._shapefit_emulators[quantity] = {
                 tb: self._load_emulator(paths[tb]) for tb in self.shapefit_bins}
 
@@ -2626,12 +2622,13 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             f"rho_{names[i]}_{names[j]}"
             for i in range(len(names)) for j in range(i + 1, len(names))]
         for tracer_bin in self.shapefit_bins:
-            got_mean = self._shapefit_emulators["mean"][tracer_bin]["target_names"]
-            got_covar = self._shapefit_emulators["covar"][tracer_bin]["target_names"]
-            if got_mean != names or got_covar != covar_names:
-                raise ValueError(
-                    f"[{tracer_bin}] shapefit emulator targets mean={got_mean}, covar={got_covar}; "
-                    f"expected mean={names}, covar={covar_names}.")
+            for quantity, expected in (("mean", names), ("covar", covar_names)):
+                if quantity not in self._shapefit_emulators:
+                    continue
+                got = self._shapefit_emulators[quantity][tracer_bin]["target_names"]
+                if got != expected:
+                    raise ValueError(
+                        f"[{tracer_bin}] shapefit {quantity} emulator targets {got}; expected {expected}.")
 
         if self.global_rank == 0:
             self._print_emulator_summary({
@@ -2648,6 +2645,11 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             self._shapefit_predict("mean", tb, n_nominal[..., i], self._shapefit_parameters(self._SHAPEFIT_FIDUCIAL))
             for i, tb in enumerate(self.shapefit_bins)], dim=-1)[0].reshape(len(self.shapefit_bins), -1)
         self.central_val = self._desi_shapefit_data_vector(fiducial_mean[:, names.index("f_sigmar")])
+        if self.likelihood_mode == "scaling":
+            # DESI's published 4x4 block per bin, (n_bins, 4, 4), and the counts it was measured at.
+            self._shapefit_ref_blocks = torch.tensor(
+                self.desi_shapefit_covariance_blocks(), device=self.device, dtype=torch.float64)
+            self._shapefit_n_nominal = n_nominal[0]
 
     def _desi_shapefit_data_vector(self, f_sigmar_fid):
         """DESI DR1's measured ShapeFit-alone data vector in the emulators' basis, (24,).
@@ -2667,6 +2669,24 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             rows.append(self.desi_shapefit_to_targets(
                 measured, desi_reference.published_fiducial(tracer_bin), float(f_sigmar_fid[i])))
         return torch.tensor(np.concatenate(rows), device=self.device, dtype=torch.float64)
+
+    def desi_shapefit_covariance_blocks(self):
+        """DESI DR1's published 4x4 covariance per bin in the emulators' basis, (n_bins, 4, 4).
+
+        ``desi_shapefit_to_targets`` rescales each of DESI's (D_V/r_d, D_H/D_M, f sigma_s8, m)
+        and keeps m, so the covariance transforms by that diagonal Jacobian. f_sigmar's factor
+        (our fiducial f_sigmar over Table 11's f sigma_s8) is central / measured.
+        """
+        from tracer_forecast_emulator.shapefit import desi_reference
+
+        central = self.central_val.cpu().numpy().reshape(len(self.shapefit_bins), -1)
+        blocks = []
+        for b, tracer_bin in enumerate(self.shapefit_bins):
+            _, measured, cov = desi_reference.datavector(tracer_bin)
+            fid = desi_reference.published_fiducial(tracer_bin)
+            jac = np.array([1 / fid["DV_over_rd"], 1 / fid["DH_over_DM"], central[b, 2] / measured[2], 1.0])
+            blocks.append(cov * np.outer(jac, jac))
+        return np.stack(blocks)
 
     @staticmethod
     def desi_shapefit_to_targets(measured, fiducial, f_sigmar_fid):
@@ -2752,7 +2772,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
 
         Per bin, the mean emulator gives [qiso, qap, f_sigmar, m] at the bin's N_tracers and
         the sampled cosmology, and the covar emulator its 4x4 covariance at the same N and
-        the cosmology ``emulator_covariance`` selects.
+        the cosmology ``emulator_covariance`` selects. Under ``likelihood_mode="scaling"`` the
+        block is DESI's published one times N_nominal / N instead (sigma ~ 1/sqrt(N)).
         Bins are independent (distinct redshift slices), so off-diagonal blocks are zero.
         """
         n_q = len(self.shapefit_quantities)
@@ -2762,6 +2783,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         for i, tracer_bin in enumerate(self.shapefit_bins):
             n = n_tracers[..., i]
             means.append(self._shapefit_predict("mean", tracer_bin, n, parameters))
+            if self.likelihood_mode == "scaling":
+                blocks.append(self._shapefit_ref_blocks[i]
+                              * (self._shapefit_n_nominal[i] / n)[..., None, None])
+                continue
             pred = self._shapefit_predict("covar", tracer_bin, n, cov_parameters)
             blocks.append(self._shapefit_cov_block(pred[..., :n_q], pred[..., n_q:]))
         mean = torch.cat(means, dim=-1)

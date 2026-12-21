@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.12.0] - 2026-12-21
+
+### Added
+
+- **num_tracers ShapeFit `likelihood_mode: scaling`.** Each bin's covariance is DESI DR1's published ShapeFit 4x4 block
+  (in the emulators' q_iso, q_ap, f_σr, m basis) times N_nominal / N, so σ ∝ 1/sqrt(N) as in BAO's scaling mode. The
+  means still come from the `mean` networks; the `covar` networks are not loaded. `analysis: shapefit` previously
+  rejected anything but `emulator`.
+- `NumTracers.desi_shapefit_covariance_blocks()` returns those DESI blocks; `covariance_fiducials.desi_covariance` now
+  uses it.
+
+### Fixed
+
+- `experiments/num_tracers/README.md`: the ShapeFit emulator versions (mean `v3`, covar `v1`) and the emulator-mode
+  sigma ratios at 1.2x nominal, re-measured with 0.11.0's `v1` networks, replace values from earlier networks.
+
 ## [0.11.0] - 2026-12-20
 
 ### Changed
