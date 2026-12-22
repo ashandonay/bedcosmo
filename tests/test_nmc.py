@@ -26,6 +26,8 @@ from bedcosmo.nmc import (
     optimize_designs_stochastic,
     project_designs,
     spread_starts,
+    swap_check,
+    swap_designs,
 )
 
 S = 0.5
@@ -425,6 +427,67 @@ def test_spread_starts_fills_up_with_designs_on_a_bound():
     assert sorted(spread_starts(designs, eigs, np.zeros(2), 4).tolist()) == [0, 1, 2, 3]
 
 
+class _TrapExperiment:
+    """Two classes whose signal grows as the square of their share, each at high signal to noise.
+    EIG = sum_i log2(1 + d_i^4 / s^2) / 2 peaks at an even split, and again with either class empty.
+    """
+
+    s = 0.05
+
+    def __init__(self):
+        self.designs = torch.tensor([[0.99, 0.01], [0.85, 0.15]], dtype=torch.float64)
+        self.prior_flow_use_cache = True
+
+    def add_nominal_to_designs(self):
+        self.designs = torch.cat([self.designs, self.designs[1:].flip(-1)])
+        return len(self.designs) - 1
+
+    def sample_parameters(self, shape):
+        return {k: torch.randn(*shape, 1, dtype=torch.float64) for k in ("a", "b")}
+
+    def likelihood(self, parameters, designs):
+        mean = torch.cat([parameters["a"], parameters["b"]], dim=-1) * designs**2
+        return mean, self.s**2 * torch.eye(2, dtype=torch.float64).expand(designs.shape + (2,))
+
+
+def test_swap_designs_transfer_within_the_bounds():
+    design = torch.tensor([0.5, 0.1, 0.4], dtype=torch.float64)
+    lower = torch.tensor([0.1, 0.1, 0.1], dtype=torch.float64)
+    upper = torch.tensor([1.0, 0.3, 1.0], dtype=torch.float64)
+    swaps = swap_designs(design, lower, upper)
+    torch.testing.assert_close(swaps.sum(-1), torch.ones(len(swaps), dtype=torch.float64))
+    assert (swaps >= lower - 1e-12).all() and (swaps <= upper + 1e-12).all()
+    # Every swap moves two coordinates by opposite amounts.
+    assert ((swaps - design).abs() > 1e-9).sum(-1).tolist() == [2] * len(swaps)
+    # Coordinate 1 is at its lower bound, so it only receives, up to its upper bound.
+    assert swaps[:, 1].min() == design[1]
+    received = swaps[(swaps[:, 1] > design[1]) & (swaps[:, 2] == design[2]), 1] - design[1]
+    torch.testing.assert_close(received, torch.tensor([0.02, 0.05, 0.1, 0.2], dtype=torch.float64))
+    # One coordinate has nothing to trade with.
+    assert swap_designs(design[:1], lower[:1], upper[:1]).shape == (0, 1)
+
+
+def test_swap_check_sees_the_gain_beyond_a_local_optimum():
+    exp = _TrapExperiment()
+    lower, upper = (torch.full((2,), v, dtype=torch.float64) for v in (0.01, 1.0))
+
+    def check(design):
+        torch.manual_seed(0)
+        design = torch.tensor(design, dtype=torch.float64)
+        sample = lambda n: exp.sample_parameters((n,))  # noqa: E731
+        return swap_check(exp.likelihood, sample, design, lower, upper, 2000, 4000, 1000)
+
+    trapped, even = check([0.99, 0.01]), check([0.5, 0.5])
+    # Small transfers lose and only the largest wins.
+    exact = [
+        0.5 * sum(math.log2(1 + d**4 / exp.s**2) for d in x) for x in ([0.99, 0.01], [0.59, 0.41])
+    ]
+    assert not trapped["passed"]
+    assert trapped["best_swap"] == pytest.approx([0.59, 0.41])
+    assert trapped["gain"] == pytest.approx(exact[1] - exact[0], abs=4 * trapped["gain_std"])
+    assert even["passed"] and even["gain"] < 0
+
+
 def _provenance(tmp_path, **args):
     path = tmp_path / "design_provenance.json"
     path.write_text(json.dumps({"args": {**DESIGN_ARGS, **args}}))
@@ -515,15 +578,60 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     argv += ["--optimize", "--optimize-starts", "2", "--optimize-n-inner", "200"]
     argv += ["--optimize-steps", "2"]
     monkeypatch.setattr("sys.argv", argv)
+    monkeypatch.setattr(nmc, "SWAP_MAX_RESTARTS", 0)
     nmc.main()
 
-    assert n_inner_calls == [200, 400]
+    # The pool, the final scoring and the swap check.
+    assert n_inner_calls == [200, 400, 200]
     artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
     [eig_path] = Path(artifacts).glob("eig_data_*.json")
     eig_data = json.loads(eig_path.read_text())
     assert eig_data["n_inner"] == 200
     assert eig_data["optimized"]["n_inner"] == 200
     assert eig_data["optimized"]["score_n_inner"] == 400
+
+
+def test_optimize_restarts_from_a_better_swap(tmp_path, monkeypatch):
+    """The only start sits in a local optimum; the swap check finds the way out."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+
+    def init_experiment(run, run_args, device):
+        run_args["design_args"] = {
+            "labels": ["a", "b"],
+            "lower": 0.01,
+            "upper": 1.0,
+            "sum_lower": 1.0,
+            "sum_upper": 1.0,
+        }
+        return _TrapExperiment()
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    argv = ["nmc", "--cosmo-model", "base", "--attach-run-id", run_id, "--device", "cpu"]
+    argv += ["--n-outer", "1000", "--n-inner", "2000", "--chunk-size", "1000", "--optimize"]
+    argv += ["--optimize-starts", "1", "--optimize-n-outer", "500", "--optimize-n-inner", "2000"]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+
+    artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
+    [eig_path] = Path(artifacts).glob("eig_data_*.json")
+    optimized = json.loads(eig_path.read_text())["optimized"]
+    assert optimized["designs"][0] == pytest.approx([0.99, 0.01], abs=1e-3)  # trapped
+    assert optimized["optimal_design"] == pytest.approx([0.5, 0.5], abs=0.03)
+    checks = optimized["swap_checks"]
+    assert not checks[0]["passed"] and checks[-1]["passed"]
+    assert checks[-1]["design"] == optimized["optimal_design"]
+    # Each restart adds a start (the swap), its endpoint and its convergence step.
+    assert optimized["n_pool_starts"] == 1
+    assert optimized["starts"][1] == checks[0]["best_swap"]
+    assert len(optimized["designs"]) == len(optimized["converged_at"]) == len(checks)
 
 
 def test_nmc_builds_its_experiment_without_the_input_transform(tmp_path, monkeypatch):
@@ -600,7 +708,7 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("method", ["stochastic", "fixed"])
 def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
-    """--budget with --optimize: the pool screen and the final scoring use the pilot's chosen
+    """--budget with --optimize: the pool screen, final scoring and swap check use the pilot's chosen
     n_outer and n_inner. So does a fixed climb; a stochastic one takes 2000 x 25000 fresh draws per
     step."""
     import mlflow
@@ -645,6 +753,7 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
     if method == "fixed":  # stochastic is the default
         argv += ["--optimize-method", "fixed"]
     monkeypatch.setattr("sys.argv", argv)
+    monkeypatch.setattr(nmc, "SWAP_MAX_RESTARTS", 0)
     nmc.main()
 
     artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
@@ -652,7 +761,7 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
     eig_data = json.loads(eig_path.read_text())
     budget = eig_data["budget"]
     chosen = (budget["n_outer"], budget["n_inner"])
-    assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen]
+    assert calls == [(budget["pilot_n_outer"], budget["pilot_n_inner"]), chosen, chosen, chosen]
     n_climb = chosen if method == "fixed" else (2000, 25_000)
     assert climbs == [n_climb]
     assert eig_data["optimized"]["method"] == method

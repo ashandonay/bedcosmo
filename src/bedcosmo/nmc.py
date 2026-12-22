@@ -56,7 +56,9 @@ design_args' box and sum bounds (``design_region``, ``project_designs``).
 By default (``optimize_designs_stochastic``) every step draws theta and noise afresh, the climb
 stops once every start has converged, and the last iterates are averaged. ``--optimize-method fixed`` (``optimize_designs``) draws them once, which
 makes the bound a deterministic function of the design and takes fewer steps, but its optimum fits
-that one sample. Either way the result is scored again on fresh draws. With ``--budget`` too, the
+that one sample. Either way the result is scored again on fresh draws. Then ``swap_check`` moves
+finite amounts between every two coordinates of the best design; if one of those designs is better,
+the climb restarts from it, and the check is repeated on the new best design. With ``--budget`` too, the
 screen and the final scoring use the chosen N* and M*, as does a ``fixed`` climb; a stochastic one
 keeps its own sizes per step. The budget sets that split, not the job's total cost.
 
@@ -71,6 +73,7 @@ Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>`` (flags and examp
 
 import argparse
 import datetime
+import itertools
 import json
 import math
 import os
@@ -575,6 +578,65 @@ def optimize_designs_stochastic(
     return designs, torch.stack(bounds[-2 * window :]).mean(0), converged_at
 
 
+# The swap check at the end of ``--optimize``: the transfers it tries, as fractions of the design's
+# sum; the gain in bits that sends the climb back up, if it is also 3 standard errors; and how often.
+SWAP_SIZES = (0.02, 0.05, 0.1, 0.2, 0.4)
+SWAP_MIN_GAIN = 1e-3
+SWAP_MAX_RESTARTS = 5
+
+
+def swap_designs(design, lower, upper):
+    """The designs one transfer away from ``design`` (k,): for every ordered pair of coordinates,
+    each of ``SWAP_SIZES`` moved from one to the other, or as much as the bounds allow. The sum does
+    not change. Returns (n, k); n is 0 when nothing can move."""
+    sizes = torch.tensor(SWAP_SIZES, dtype=design.dtype, device=design.device) * design.sum()
+    swaps = []
+    for i, j in itertools.permutations(range(len(design)), 2):
+        room = torch.minimum(design[i] - lower[i], upper[j] - design[j])
+        for amount in torch.unique(sizes.clamp(max=room)):
+            if amount > 1e-6:
+                swap = design.clone()
+                swap[i] -= amount
+                swap[j] += amount
+                swaps.append(swap)
+    return torch.stack(swaps) if swaps else design.new_empty((0, len(design)))
+
+
+def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner, chunk_size):
+    """Whether moving a finite amount between two coordinates of ``design`` (k,) raises its EIG.
+
+    A climb follows the gradient, so it cannot see a gain that only a large enough move pays for.
+    The design and its ``swap_designs`` are scored on the same fresh draws. A swap counts as better
+    if its paired gain is above ``SWAP_MIN_GAIN`` and 3 standard errors.
+
+    Returns:
+        dict: ``design``, ``n_swaps``, ``passed`` (no swap is better), and the best swap's design,
+        paired gain and standard error in bits: ``best_swap``, ``gain``, ``gain_std`` (None without
+        any swap). It is the largest gain among the better swaps, or among all when none is.
+    """
+    swaps = swap_designs(design, lower, upper)
+    check = {"design": design.tolist(), "n_swaps": len(swaps), "passed": True}
+    if len(swaps) == 0:
+        return {**check, "best_swap": None, "gain": None, "gain_std": None}
+    with torch.no_grad():
+        lo, up, _ = nmc_eig(
+            likelihood, sample_prior, torch.cat([design[None], swaps]), n_outer, n_inner, chunk_size
+        )
+    mid = 0.5 * (lo + up) / math.log(2)
+    diff = mid[:, 1:] - mid[:, :1]
+    gain, gain_std = diff.mean(0), diff.std(0) / math.sqrt(n_outer)
+    better = (gain > SWAP_MIN_GAIN) & (gain > 3 * gain_std)
+    passed = not better.any()
+    best = int((gain if passed else gain.where(better, -torch.inf)).argmax())
+    return {
+        **check,
+        "passed": passed,
+        "best_swap": swaps[best].tolist(),
+        "gain": float(gain[best]),
+        "gain_std": float(gain_std[best]),
+    }
+
+
 def design_region(design_args, provenance_path, device):
     """The region ``--optimize`` searches: (lower, upper, sum_lower, sum_upper) from design_args.
 
@@ -706,8 +768,9 @@ def main():
         "--optimize",
         action="store_true",
         help="Screen the pool, climb the PCE bound from its best design and well-separated good "
-        "designs off the lower bounds, over design_args' lower/upper/sum bounds, and score the optimum and its "
-        "starts on fresh draws with --n-inner",
+        "designs off the lower bounds, over design_args' lower/upper/sum bounds, and score the "
+        "optimum and its starts on fresh draws with --n-inner; restart if moving a finite amount "
+        "between two coordinates of the optimum is better",
     )
     parser.add_argument(
         "--optimize-starts",
@@ -859,7 +922,8 @@ def main():
                 run_args["design_args"], f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}", device
             )
             picks = spread_starts(designs, eigs_avg, region[0].cpu().numpy(), args.optimize_starts)
-            starts = experiment.designs[torch.as_tensor(picks)]
+            starts = experiment.designs[torch.as_tensor(picks)].to(torch.float64)
+            n_pool_starts = len(starts)
 
             def sample_prior(n):
                 return _sample_prior(experiment, n)
@@ -874,47 +938,83 @@ def main():
                 f"{region}, {args.optimize_n_outer} x {args.optimize_n_inner} draws",
                 flush=True,
             )
-            t0 = time.time()
-            climb_args = (
-                experiment.likelihood,
-                sample_prior,
-                starts.to(torch.float64),
-                *region,
-                args.optimize_n_outer,
-                args.optimize_n_inner,
-                args.chunk_size,
-            )
-            converged_at = None
-            if fixed:
-                found, _ = optimize_designs(*climb_args, max_steps=args.optimize_steps)
-            else:
+
+            def climb(starts):
+                climb_args = (
+                    experiment.likelihood,
+                    sample_prior,
+                    starts,
+                    *region,
+                    args.optimize_n_outer,
+                    args.optimize_n_inner,
+                    args.chunk_size,
+                )
+                if fixed:
+                    found, _ = optimize_designs(*climb_args, max_steps=args.optimize_steps)
+                    return found, []
                 found, _, converged_at = optimize_designs_stochastic(
                     *climb_args, max_steps=args.optimize_steps, lr=args.optimize_lr
                 )
-                unconverged = [k for k, at in enumerate(converged_at) if at is None]
-                if unconverged:
-                    print(
-                        f"WARNING: starts {unconverged} had not converged after "
-                        f"{args.optimize_steps} steps; raise --optimize-steps",
-                        flush=True,
+                return found, converged_at
+
+            t0 = time.time()
+            found, converged_at = climb(starts)
+            swap_checks = []
+            while True:
+                # Score the optimized designs and their starts on fresh draws: the optimization's
+                # own draws flatter the optimum, and shared fresh draws pair the comparison.
+                with torch.no_grad():
+                    opt_lower, opt_upper, _ = nmc_eig(
+                        experiment.likelihood,
+                        sample_prior,
+                        torch.cat([found, starts]),
+                        args.n_outer,
+                        args.n_inner,
+                        args.chunk_size,
                     )
-            # Score the optimized designs and their starts on fresh draws: the optimization's own
-            # draws flatter the optimum, and shared fresh draws pair the comparison.
-            with torch.no_grad():
-                opt_lower, opt_upper, _ = nmc_eig(
+                i_found = int((opt_lower + opt_upper)[:, : len(found)].mean(0).argmax())
+                check = swap_check(
                     experiment.likelihood,
                     sample_prior,
-                    torch.cat([found, starts.to(torch.float64)]),
+                    found[i_found],
+                    region[0],
+                    region[1],
                     args.n_outer,
-                    args.n_inner,
+                    pool_n_inner,
                     args.chunk_size,
                 )
+                swap_checks.append(check)
+                if check["passed"]:
+                    print(f"Swap check passed: none of {check['n_swaps']} is better", flush=True)
+                    break
+                swap = (
+                    f"{check['best_swap']}, {check['gain']:+.4f} +/- {check['gain_std']:.4f} bits"
+                )
+                if len(swap_checks) > SWAP_MAX_RESTARTS:
+                    print(
+                        f"WARNING: after {SWAP_MAX_RESTARTS} restarts a swap is still better than the "
+                        f"optimized design: {swap}",
+                        flush=True,
+                    )
+                    break
+                print(f"Swap check found a better design, climbing from it: {swap}", flush=True)
+                start = torch.tensor([check["best_swap"]], dtype=starts.dtype, device=starts.device)
+                end, end_converged_at = climb(start)
+                starts, found = torch.cat([starts, start]), torch.cat([found, end])
+                converged_at += end_converged_at
             opt_runtime = time.time() - t0
+            unconverged = [k for k, at in enumerate(converged_at) if at is None]
+            if unconverged:
+                print(
+                    f"WARNING: starts {unconverged} had not converged after "
+                    f"{args.optimize_steps} steps; raise --optimize-steps",
+                    flush=True,
+                )
             opt_lower, opt_upper = (t.cpu().numpy() / math.log(2) for t in (opt_lower, opt_upper))
             opt_mid = 0.5 * (opt_lower + opt_upper)
             n_found = len(found)
-            i_found = int(np.argmax(opt_mid[:, :n_found].mean(0)))
-            i_start = n_found + int(np.argmax(opt_mid[:, n_found:].mean(0)))
+            pool_starts = opt_mid[:, n_found : n_found + n_pool_starts]
+            i_start = n_found + int(np.argmax(pool_starts.mean(0)))
             gain = opt_mid[:, i_found] - opt_mid[:, i_start]
             endpoint_spread = float((found.max(0).values - found.min(0).values).max())
             if endpoint_spread > 0.02:
@@ -925,7 +1025,10 @@ def main():
                     flush=True,
                 )
             optimized = {
+                # The pool's starts, then the swaps the climb restarted from; designs[i] is where
+                # starts[i] ended.
                 "starts": starts.cpu().numpy().tolist(),
+                "n_pool_starts": n_pool_starts,
                 "designs": found.cpu().numpy().tolist(),
                 # Fresh-draw scores of designs then starts, in bits.
                 "eigs_avg": opt_mid.mean(0).tolist(),
@@ -935,7 +1038,7 @@ def main():
                 "optimal_design": found[i_found].cpu().numpy().tolist(),
                 "optimal_eig": float(opt_mid[:, i_found].mean()),
                 "optimal_eig_std": float(opt_mid[:, i_found].std() / math.sqrt(args.n_outer)),
-                # Paired with the best start on the same draws.
+                # Paired with the best pool start on the same draws.
                 "gain_over_pool": float(gain.mean()),
                 "gain_over_pool_std": float(gain.std() / math.sqrt(args.n_outer)),
                 "lower": region[0].cpu().numpy().tolist(),
@@ -945,7 +1048,9 @@ def main():
                 "method": args.optimize_method,
                 "steps": args.optimize_steps,
                 # Steps after which each start converged, None if it never did (stochastic only).
-                "converged_at": converged_at,
+                "converged_at": None if fixed else converged_at,
+                # One per scoring of the designs: the last one is on optimal_design.
+                "swap_checks": swap_checks,
                 # Largest difference between the starts' endpoints in any coordinate.
                 "endpoint_spread": endpoint_spread,
                 "n_outer": args.optimize_n_outer,

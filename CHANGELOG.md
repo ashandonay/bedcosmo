@@ -6,7 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.12.1] - 2026-12-22
+## [0.13.0] - 2026-12-22
+
+### Added
+
+- `nmc --optimize` ends with a swap check: it moves 2-40% of the design's sum between every two coordinates of the best
+  design and scores the results on shared fresh draws. If one is better (by over 0.001 bits and 3 standard errors), it
+  climbs from there and checks again, up to 5 times. This finds gains that a gradient climb cannot see because a small
+  move loses. `eig_data`'s `optimized` block records the checks in `swap_checks`, and `n_pool_starts`: any swaps climbed
+  from follow the pool's starts in `starts`.
 
 ### Changed
 
