@@ -50,8 +50,9 @@ T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTIO
 spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
 ``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
 
-Design optimization (``--optimize``): projected gradient ascent on the pool-mean PCE bound from
-well-separated designs in the pool's better half (``spread_starts``), inside design_args' box and sum bounds (``design_region``, ``project_designs``).
+Design optimization (``--optimize``): projected gradient ascent on the pool-mean PCE bound from the
+pool's best design and well-separated good designs off the lower bounds (``spread_starts``), inside
+design_args' box and sum bounds (``design_region``, ``project_designs``).
 By default (``optimize_designs_stochastic``) every step draws theta and noise afresh, the climb
 stops once every start has converged, and the last iterates are averaged. ``--optimize-method fixed`` (``optimize_designs``) draws them once, which
 makes the bound a deterministic function of the design and takes fewer steps, but its optimum fits
@@ -455,21 +456,30 @@ def optimize_designs(
     return x, bound
 
 
-def spread_starts(designs, eigs, n_starts):
-    """Indices of ``n_starts`` well-separated designs from the better half of a scored pool.
+def spread_starts(designs, eigs, lower, n_starts):
+    """Indices of ``n_starts`` well-separated designs of a scored pool to climb from.
 
-    The best design comes first; each later pick is the one farthest (Euclidean, design units) from
-    those already picked. The top designs alone are often neighbours, which climb to the same
-    local optimum and say nothing about whether there is another.
+    The best design comes first, wherever it lies. Each later pick is the one farthest (Euclidean,
+    design units) from those already picked, among the better half of the interior designs: those
+    above ``lower`` in every coordinate that varies over the pool. The top designs alone are often
+    neighbours, which climb to the same local optimum and say nothing about whether there is
+    another. A climb that starts on a lower bound can stay there at a local optimum: a coordinate
+    near zero may gain nothing from a small step even when a large one would pay. From inside, it
+    still reaches the bound when the optimum is there. If there are too few interior designs, the
+    best of the others fill up the candidates.
 
     Args:
         designs: (D, k) pool.
         eigs: (D,) pool EIGs, in any unit.
+        lower: (k,) lower bounds of the search region.
         n_starts: Number of starts, at most D.
     """
-    order = np.argsort(-eigs)[: max(n_starts, math.ceil(len(eigs) / 2))]
-    picks = [order[0]]
-    while len(picks) < min(n_starts, len(order)):
+    at_lower = designs <= lower + 1e-6
+    on_bound = at_lower[:, np.ptp(designs, axis=0) > 1e-6].any(1)
+    order = np.lexsort((-eigs, on_bound))  # interior designs first, each group by EIG
+    order = order[: max(n_starts, math.ceil((~on_bound).sum() / 2))]
+    picks = [np.argmax(eigs)]
+    while len(picks) < min(n_starts, len(designs)):
         gaps = np.linalg.norm(designs[order][:, None] - designs[picks][None], axis=-1).min(1)
         gaps[np.isin(order, picks)] = -1.0
         picks.append(order[np.argmax(gaps)])
@@ -695,8 +705,8 @@ def main():
     parser.add_argument(
         "--optimize",
         action="store_true",
-        help="Screen the pool, climb the PCE bound from well-separated designs in its better half "
-        "over design_args' lower/upper/sum bounds, and score the optimum and its "
+        help="Screen the pool, climb the PCE bound from its best design and well-separated good "
+        "designs off the lower bounds, over design_args' lower/upper/sum bounds, and score the optimum and its "
         "starts on fresh draws with --n-inner",
     )
     parser.add_argument(
@@ -848,9 +858,8 @@ def main():
             region = design_region(
                 run_args["design_args"], f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}", device
             )
-            starts = experiment.designs[
-                torch.as_tensor(spread_starts(designs, eigs_avg, args.optimize_starts))
-            ]
+            picks = spread_starts(designs, eigs_avg, region[0].cpu().numpy(), args.optimize_starts)
+            starts = experiment.designs[torch.as_tensor(picks)]
 
             def sample_prior(n):
                 return _sample_prior(experiment, n)

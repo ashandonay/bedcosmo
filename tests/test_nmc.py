@@ -394,11 +394,35 @@ def test_stochastic_optimizer_is_not_slowed_by_a_steep_start():
 def test_spread_starts_takes_the_best_then_the_farthest_of_the_better_half():
     designs = np.array([[0.0], [0.1], [0.5], [1.0], [5.0], [-5.0]])
     eigs = np.array([3.0, 2.9, 2.5, 2.0, 1.0, 0.5])
+    lower = np.array([-10.0])
     # The better half is the first three designs; the far ones score too low to be considered.
-    assert spread_starts(designs, eigs, 2).tolist() == [0, 2]
-    assert spread_starts(designs, eigs, 3).tolist() == [0, 2, 1]
+    assert spread_starts(designs, eigs, lower, 2).tolist() == [0, 2]
+    assert spread_starts(designs, eigs, lower, 3).tolist() == [0, 2, 1]
     # Asking for more than half reaches into the rest by score.
-    assert sorted(spread_starts(designs, eigs, 5).tolist()) == [0, 1, 2, 3, 4]
+    assert sorted(spread_starts(designs, eigs, lower, 5).tolist()) == [0, 1, 2, 3, 4]
+
+
+def test_spread_starts_picks_interior_designs_after_the_best():
+    lower = np.array([0.01, 0.02, 0.03])
+    steps = np.array([(i, j, 6 - i - j) for i in range(7) for j in range(7 - i)])
+    designs = lower + steps / 6 * (1 - lower.sum())
+    interior = (steps > 0).all(1)
+    eigs = -np.linalg.norm(steps - [0, 2, 4], axis=1)  # the best design is on a bound
+    best = int(np.argmax(eigs))
+    picks = spread_starts(designs, eigs, lower, 5)
+    assert picks[0] == best and not interior[best]
+    assert interior[picks[1:]].all() and len(set(picks.tolist())) == 5
+    # A coordinate fixed over the pool sits at its bound in every design; it does not count.
+    fixed = np.column_stack([designs, np.full(len(designs), 0.1)])
+    assert spread_starts(fixed, eigs, np.append(lower, 0.1), 5).tolist() == picks.tolist()
+
+
+def test_spread_starts_fills_up_with_designs_on_a_bound():
+    designs = np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5], [0.0, 0.9]])
+    eigs = np.array([1.0, 2.0, 0.5, 3.0])
+    # One interior design (2); the best (3) and next best (1) on a bound complete the starts.
+    assert sorted(spread_starts(designs, eigs, np.zeros(2), 3).tolist()) == [1, 2, 3]
+    assert sorted(spread_starts(designs, eigs, np.zeros(2), 4).tolist()) == [0, 1, 2, 3]
 
 
 def _provenance(tmp_path, **args):

@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.12.1] - 2026-12-22
+
+### Changed
+
+- `nmc --optimize` picks its starts, after the pool's best design, from the better half of the designs above every
+  lower bound instead of the better half of the whole pool, so existing commands climb from different starts. Climbs
+  that began with a tracer at its minimum often stayed there: in the num_tracers runs with the 0.11.0 emulators, 9 of
+  26 such starts (BGS, LRG or QSO at its bound) reached the run's best design, against 14 of 14 others.
+
 ## [0.12.0] - 2026-12-21
 
 ### Added
