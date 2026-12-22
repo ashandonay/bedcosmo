@@ -463,6 +463,9 @@ def test_swap_designs_transfer_within_the_bounds():
     assert swaps[:, 1].min() == design[1]
     received = swaps[(swaps[:, 1] > design[1]) & (swaps[:, 2] == design[2]), 1] - design[1]
     torch.testing.assert_close(received, torch.tensor([0.02, 0.05, 0.1, 0.2], dtype=torch.float64))
+    # A pair with less room than the smallest transfer is skipped.
+    near = torch.tensor([0.5, 0.101, 0.399], dtype=torch.float64)
+    assert swap_designs(near, lower, upper)[:, 1].min() == near[1]
     # One coordinate has nothing to trade with.
     assert swap_designs(design[:1], lower[:1], upper[:1]).shape == (0, 1)
 

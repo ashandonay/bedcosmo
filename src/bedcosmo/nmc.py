@@ -587,18 +587,20 @@ SWAP_MAX_RESTARTS = 5
 
 def swap_designs(design, lower, upper):
     """The designs one transfer away from ``design`` (k,): for every ordered pair of coordinates,
-    each of ``SWAP_SIZES`` moved from one to the other, or as much as the bounds allow. The sum does
-    not change. Returns (n, k); n is 0 when nothing can move."""
+    each of ``SWAP_SIZES`` moved from one to the other, or as much as the bounds allow. Pairs with
+    less room than the smallest size are left to the gradient. The sum does not change. Returns
+    (n, k); n is 0 when nothing can move."""
     sizes = torch.tensor(SWAP_SIZES, dtype=design.dtype, device=design.device) * design.sum()
     swaps = []
     for i, j in itertools.permutations(range(len(design)), 2):
         room = torch.minimum(design[i] - lower[i], upper[j] - design[j])
+        if room < sizes.min():
+            continue
         for amount in torch.unique(sizes.clamp(max=room)):
-            if amount > 1e-6:
-                swap = design.clone()
-                swap[i] -= amount
-                swap[j] += amount
-                swaps.append(swap)
+            swap = design.clone()
+            swap[i] -= amount
+            swap[j] += amount
+            swaps.append(swap)
     return torch.stack(swaps) if swaps else design.new_empty((0, len(design)))
 
 
