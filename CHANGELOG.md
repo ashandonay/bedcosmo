@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.0] - 2026-12-22
+
+### Added
+
+- `nmc --optimize` ends with a swap check: it moves 2-40% of the design's sum between every two coordinates of the best
+  design and scores the results on shared fresh draws. If one is better (by over 0.001 bits and 3 standard errors), it
+  climbs from there and checks again, up to 5 times. This finds gains that a gradient climb cannot see because a small
+  move loses. `eig_data`'s `optimized` block records the checks in `swap_checks`, and `n_pool_starts`: any swaps climbed
+  from follow the pool's starts in `starts`.
+
+### Changed
+
+- `nmc --optimize` picks its starts, after the pool's best design, from the better half of the designs above every
+  lower bound instead of the better half of the whole pool, so existing commands climb from different starts. Climbs
+  that began with a tracer at its minimum often stayed there: in the num_tracers runs with the 0.11.0 emulators, 9 of
+  26 such starts (BGS, LRG or QSO at its bound) reached the run's best design, against 14 of 14 others.
+
 ## [0.12.0] - 2026-12-21
 
 ### Added
