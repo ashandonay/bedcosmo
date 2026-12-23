@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.1] - 2026-12-23
+
+### Fixed
+
+- `nmc --optimize`'s swap check no longer passes when the noise is too large to tell. It passes only if every swap's
+  gain plus 3 standard errors is at most 0.01 bits; otherwise, unless a swap is measurably better, `swap_checks` records
+  `passed: false` and the new `inconclusive: true`, and the job warns. In num_tracers BAO `base_omegak_w_wa` runs with
+  `emulator_covariance: cosmology`, a few bad draws gave best swaps like +78 ± 79 bits, recorded as passed.
+
 ## [0.13.0] - 2026-12-22
 
 ### Added

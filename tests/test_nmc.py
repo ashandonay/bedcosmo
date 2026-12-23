@@ -489,6 +489,37 @@ def test_swap_check_sees_the_gain_beyond_a_local_optimum():
     assert trapped["best_swap"] == pytest.approx([0.59, 0.41])
     assert trapped["gain"] == pytest.approx(exact[1] - exact[0], abs=4 * trapped["gain_std"])
     assert even["passed"] and even["gain"] < 0
+    assert not trapped["inconclusive"] and not even["inconclusive"]
+
+
+@pytest.mark.parametrize("outlier", [1e4, -1e4, math.nan])
+def test_swap_check_is_inconclusive_when_one_draw_swamps_a_swap(monkeypatch, outlier):
+    from bedcosmo import nmc
+
+    def spiked(*args):
+        lower, upper, inner = nmc_eig(*args)
+        upper[0, 1] += outlier  # one outer draw of the first swap
+        return lower, upper, inner
+
+    monkeypatch.setattr(nmc, "nmc_eig", spiked)
+    exp = _TrapExperiment()
+    design, lower, upper = (
+        torch.tensor(v, dtype=torch.float64) for v in ([0.5, 0.5], [0.01, 0.01], [1.0, 1.0])
+    )
+    torch.manual_seed(0)
+    check = swap_check(
+        exp.likelihood,
+        lambda n: exp.sample_parameters((n,)),
+        design,
+        lower,
+        upper,
+        2000,
+        4000,
+        1000,
+    )
+    assert check["inconclusive"] and not check["passed"]
+    # It names the swap the noise hides.
+    assert check["best_swap"] == swap_designs(design, lower, upper)[0].tolist()
 
 
 def _provenance(tmp_path, **args):
@@ -594,8 +625,8 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     assert eig_data["optimized"]["score_n_inner"] == 400
 
 
-def test_optimize_restarts_from_a_better_swap(tmp_path, monkeypatch):
-    """The only start sits in a local optimum; the swap check finds the way out."""
+def _optimize_trap(tmp_path, monkeypatch):
+    """``--optimize`` on _TrapExperiment from one start, in a local optimum: eig_data's block."""
     import mlflow
 
     from bedcosmo import nmc
@@ -625,7 +656,12 @@ def test_optimize_restarts_from_a_better_swap(tmp_path, monkeypatch):
 
     artifacts = mlflow.get_run(run_id).info.artifact_uri.removeprefix("file://")
     [eig_path] = Path(artifacts).glob("eig_data_*.json")
-    optimized = json.loads(eig_path.read_text())["optimized"]
+    return json.loads(eig_path.read_text())["optimized"]
+
+
+def test_optimize_restarts_from_a_better_swap(tmp_path, monkeypatch):
+    """The only start sits in a local optimum; the swap check finds the way out."""
+    optimized = _optimize_trap(tmp_path, monkeypatch)
     assert optimized["designs"][0] == pytest.approx([0.99, 0.01], abs=1e-3)  # trapped
     assert optimized["optimal_design"] == pytest.approx([0.5, 0.5], abs=0.03)
     checks = optimized["swap_checks"]
@@ -635,6 +671,27 @@ def test_optimize_restarts_from_a_better_swap(tmp_path, monkeypatch):
     assert optimized["n_pool_starts"] == 1
     assert optimized["starts"][1] == checks[0]["best_swap"]
     assert len(optimized["designs"]) == len(optimized["converged_at"]) == len(checks)
+
+
+def test_optimize_stops_at_an_inconclusive_swap_check(tmp_path, monkeypatch, capsys):
+    """One bad draw in the swap check: no restart, no pass, and a warning."""
+    from bedcosmo import nmc
+
+    calls = []
+
+    def spiked(*args):
+        lower, upper, inner = nmc_eig(*args)
+        calls.append(len(calls))
+        if len(calls) == 3:  # after the pool and the final scoring
+            upper[0, 1:] += 1e4
+        return lower, upper, inner
+
+    monkeypatch.setattr(nmc, "nmc_eig", spiked)
+    optimized = _optimize_trap(tmp_path, monkeypatch)
+    [check] = optimized["swap_checks"]
+    assert check["inconclusive"] and not check["passed"]
+    assert len(optimized["designs"]) == 1 and len(calls) == 3
+    assert "swap check inconclusive" in capsys.readouterr().out
 
 
 def test_nmc_builds_its_experiment_without_the_input_transform(tmp_path, monkeypatch):

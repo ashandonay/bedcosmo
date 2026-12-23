@@ -579,9 +579,11 @@ def optimize_designs_stochastic(
 
 
 # The swap check at the end of ``--optimize``: the transfers it tries, as fractions of the design's
-# sum; the gain in bits that sends the climb back up, if it is also 3 standard errors; and how often.
+# sum; the gain in bits that sends the climb back up, if it is also 3 standard errors; the gain in bits
+# that the check must rule out, at 3 standard errors, to pass; and how often the climb restarts.
 SWAP_SIZES = (0.02, 0.05, 0.1, 0.2, 0.4)
 SWAP_MIN_GAIN = 1e-3
+SWAP_MAX_HIDDEN_GAIN = 1e-2
 SWAP_MAX_RESTARTS = 5
 
 
@@ -609,15 +611,24 @@ def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner,
 
     A climb follows the gradient, so it cannot see a gain that only a large enough move pays for.
     The design and its ``swap_designs`` are scored on the same fresh draws. A swap counts as better
-    if its paired gain is above ``SWAP_MIN_GAIN`` and 3 standard errors.
+    if its paired gain is above ``SWAP_MIN_GAIN`` and 3 standard errors. If none is, but the noise
+    leaves room for a gain above ``SWAP_MAX_HIDDEN_GAIN`` (gain plus 3 standard errors), the check is
+    inconclusive: a few outer draws with a huge PCE-NMC bracket can swamp every difference.
 
     Returns:
-        dict: ``design``, ``n_swaps``, ``passed`` (no swap is better), and the best swap's design,
-        paired gain and standard error in bits: ``best_swap``, ``gain``, ``gain_std`` (None without
-        any swap). It is the largest gain among the better swaps, or among all when none is.
+        dict: ``design``, ``n_swaps``, ``passed`` (no swap is better, and the noise hides none),
+        ``inconclusive``, and one swap's design, paired gain and standard error in bits:
+        ``best_swap``, ``gain``, ``gain_std`` (None without any swap). It is the largest gain among
+        the better swaps, or among all when the check passed, or the swap that could be hiding the
+        most when it is inconclusive.
     """
     swaps = swap_designs(design, lower, upper)
-    check = {"design": design.tolist(), "n_swaps": len(swaps), "passed": True}
+    check = {
+        "design": design.tolist(),
+        "n_swaps": len(swaps),
+        "passed": True,
+        "inconclusive": False,
+    }
     if len(swaps) == 0:
         return {**check, "best_swap": None, "gain": None, "gain_std": None}
     with torch.no_grad():
@@ -628,11 +639,15 @@ def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner,
     diff = mid[:, 1:] - mid[:, :1]
     gain, gain_std = diff.mean(0), diff.std(0) / math.sqrt(n_outer)
     better = (gain > SWAP_MIN_GAIN) & (gain > 3 * gain_std)
-    passed = not better.any()
-    best = int((gain if passed else gain.where(better, -torch.inf)).argmax())
+    highest = gain + 3 * gain_std
+    found = bool(better.any())
+    passed = not found and bool((highest <= SWAP_MAX_HIDDEN_GAIN).all())  # a NaN does not pass
+    rank = gain.where(better, -torch.inf) if found else gain if passed else highest
+    best = int(rank.argmax())
     return {
         **check,
         "passed": passed,
+        "inconclusive": not found and not passed,
         "best_swap": swaps[best].tolist(),
         "gain": float(gain[best]),
         "gain_std": float(gain_std[best]),
@@ -992,6 +1007,13 @@ def main():
                 swap = (
                     f"{check['best_swap']}, {check['gain']:+.4f} +/- {check['gain_std']:.4f} bits"
                 )
+                if check["inconclusive"]:
+                    print(
+                        f"WARNING: swap check inconclusive: none of {check['n_swaps']} is measurably "
+                        f"better, but the noise could hide a gain above {SWAP_MAX_HIDDEN_GAIN} bits: {swap}",
+                        flush=True,
+                    )
+                    break
                 if len(swap_checks) > SWAP_MAX_RESTARTS:
                     print(
                         f"WARNING: after {SWAP_MAX_RESTARTS} restarts a swap is still better than the "
