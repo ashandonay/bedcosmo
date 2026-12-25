@@ -4,7 +4,7 @@ Parameters batched (n, 1) and designs (1, D) broadcast; each output keeps only t
 depends on, and agrees with evaluating every (theta, design) pair separately.
 
 The emulator cases need the BAO fourier and ShapeFit checkpoints under tracer-forecast-emulator's
-data root.
+data root. Their networks run in float32, whose rounding depends on the batch shape.
 """
 
 import os
@@ -94,6 +94,14 @@ def _draws(exp, n=5, n_designs=3):
     return params, designs
 
 
+def _assert_same(got, want):
+    """(mean, covariance) pairs equal to 1e-4 sigma; the networks' float32 rounding is ~1e-6."""
+    (mean, cov), (mean_want, cov_want) = got, want
+    sigma = torch.diagonal(cov_want, dim1=-2, dim2=-1).sqrt()
+    assert ((mean - mean_want).abs() < 1e-4 * sigma).all()
+    assert ((cov - cov_want).abs() < 1e-4 * sigma.unsqueeze(-1) * sigma.unsqueeze(-2)).all()
+
+
 def test_outputs_keep_only_their_dependencies(case):
     name, exp = case
     params, designs = _draws(exp)
@@ -110,8 +118,8 @@ def test_broadcast_matches_every_pair_separately(case):
     for i in range(5):
         for d in range(3):
             m, c = exp.likelihood({k: v[i : i + 1] for k, v in params.items()}, designs[d : d + 1])
-            torch.testing.assert_close(mean[i, min(d, mean.shape[1] - 1)], m[0])
-            torch.testing.assert_close(cov[min(i, cov.shape[0] - 1), d], c[0])
+            pair = mean[i, min(d, mean.shape[1] - 1)], cov[min(i, cov.shape[0] - 1), d]
+            _assert_same(pair, (m[0], c[0]))
 
 
 def test_pyro_model_samples_from_the_likelihood(case):
@@ -122,5 +130,5 @@ def test_pyro_model_samples_from_the_likelihood(case):
     trace = poutine.trace(poutine.condition(exp.pyro_model, data=data)).get_trace(batch)
     fn = trace.nodes[exp.observation_labels[0]]["fn"]
     mean, cov = exp.likelihood({k: v[None] for k, v in params.items()}, designs[:, None])
-    torch.testing.assert_close(fn.loc, mean.expand_as(fn.loc))
-    torch.testing.assert_close(fn.covariance_matrix, cov.expand_as(fn.covariance_matrix))
+    assert fn.loc.shape == (3, 5, mean.shape[-1])
+    _assert_same((fn.loc, fn.covariance_matrix), (mean, cov))

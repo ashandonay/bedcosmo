@@ -1622,7 +1622,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         if ckpt.get("output", "absolute") != "absolute":
             raise ValueError(f"{ckpt_path}: emulator checkpoints must have output='absolute'; "
                              f"got {ckpt.get('output')!r}")
-        model = load_model(ckpt).to(self.device)
+        # load_model builds the network in the default dtype, which bedcosmo sets to float64.
+        # It was trained in its checkpoint's float32: float64 is several times slower on a GPU.
+        dtype = next(iter(ckpt["state_dict"].values())).dtype
+        model = load_model(ckpt).to(device=self.device, dtype=dtype)
         model.requires_grad_(False)
 
         # The trained N_tracers box. Checkpoints that record it (x_train_min /
@@ -1883,7 +1886,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         Returns:
             Tensor of shape (..., n_targets) in physical units (σ ≥ sigma_floor;
             ρ from tanh decode). Target order matches the checkpoint's
-            ``target_names``. Checkpoints trained on scale_data.py-rewritten
+            ``target_names``. The network itself runs in its checkpoint's
+            dtype (float32); the inputs are standardized and the outputs
+            decoded in float64, which is also the dtype returned.
+            Checkpoints trained on scale_data.py-rewritten
             labels are unscaled here via ``decode_and_unscale``. N_tracers below
             a recorded training floor is evaluated at the floor (see
             ``_load_emulator``), so a class with no fibers is finite under a
@@ -1896,21 +1902,19 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         """
         from tracer_forecast_emulator.util import decode_and_unscale, standardize_emulator_inputs
 
-        model_dtype = next(emu["model"].parameters()).dtype
-        x = emulator_input.to(model_dtype)
+        x = emulator_input.to(torch.float64)
         if emu.get("n_floor") is not None:
             i = emu["n_index"]
             x = torch.cat([x[..., :i], x[..., i:i + 1].clamp(min=emu["n_floor"]),
                            x[..., i + 1:]], dim=-1)
         x_net = x
         if emu.get("theta_lo") is not None:
-            lo, hi = emu["theta_lo"].to(model_dtype), emu["theta_hi"].to(model_dtype)
+            lo, hi = emu["theta_lo"].to(torch.float64), emu["theta_hi"].to(torch.float64)
             self._count_input_clamps(emu, x, lo, hi)
             x_net = torch.clamp(x, min=lo, max=hi)
-        y_mu = emu["y_mu"].to(model_dtype)
-        y_sigma = emu["y_sigma"].to(model_dtype)
         x_norm = standardize_emulator_inputs(x_net, emu)
-        y_norm = emu["model"](x_norm)
+        model_dtype = next(emu["model"].parameters()).dtype
+        y_norm = emu["model"](x_norm.to(model_dtype)).to(torch.float64)
         # Numerical guard on non-detection / out-of-domain extrapolation: cap
         # sigma to a finite ceiling (inf/nan -> ceiling; encodes "no info") and
         # pull rho strictly inside (-1, 1) so the assembled covariance is always
@@ -1920,8 +1924,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         # AFTER unscaling so they keep physical units (see _SIGMA_CEILING).
         y = decode_and_unscale(
             y_norm,
-            y_mu,
-            y_sigma,
+            emu["y_mu"].to(torch.float64),
+            emu["y_sigma"].to(torch.float64),
             emu["target_names"],
             log_normalize=emu["log_normalize"],
             y_linthresh=emu["y_linthresh"],
@@ -2249,7 +2253,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         def _to_broadcastable(value):
             if not isinstance(value, torch.Tensor):
                 value = torch.tensor(value, device=self.device, dtype=torch.float64)
-            return torch.broadcast_to(value.to(torch.float32), batch_shape)
+            return torch.broadcast_to(value.to(torch.float64), batch_shape)
 
         def _build_emulator_input(tracer_bin):
             # Build emulator inputs in the exact feature order expected by the
@@ -2285,8 +2289,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         def _predict_sigmas(tracer_bin):
             """Return dict {target_name: tensor} of emulator sigma predictions."""
             emu_input = _build_emulator_input(tracer_bin)
-            pred = self._emulator_predict(
-                self._emulators[tracer_bin], emu_input).to(torch.float64)
+            pred = self._emulator_predict(self._emulators[tracer_bin], emu_input)
             return {
                 name: pred[..., k]
                 for k, name in enumerate(self._emulators[tracer_bin]["target_names"])
@@ -2736,7 +2739,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 f"'{self.cosmo_model}' does not sample (have {sorted(features)}).")
         x = torch.stack(torch.broadcast_tensors(
             *[features[p].to(torch.float64) for p in emu["param_names"]]), dim=-1)
-        return self._emulator_predict(emu, x).to(torch.float64)
+        return self._emulator_predict(emu, x)
 
     def _shapefit_cov_block(self, sigma, rho):
         """4x4 covariance from sigma (..., 4) and the row-major upper-triangle rho (..., 6).
