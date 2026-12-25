@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.3] - 2026-12-24
+
+### Fixed
+
+- `nmc` works with num_tracers' `vary_z_eff`. `cosmology.D_M_func` repeated its integral for every design, which ran out
+  of GPU memory at the default `--chunk-size` (50 designs, 24 GB), and had no gradient in redshift, which crashed
+  `--optimize`. It now integrates once per set of cosmological parameters and evaluates that at each redshift.
+
+### Changed
+
+- `D_M_func` and `D_V_func` values move by about 3e-7 (relative) for every experiment that uses them, toward the converged
+  integral: merging the requested redshifts into the integration grid had made its spacing uneven, which Simpson's rule
+  does not allow for.
+
 ## [0.13.2] - 2026-12-24
 
 ### Added

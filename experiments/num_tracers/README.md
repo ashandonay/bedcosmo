@@ -294,6 +294,7 @@ The extended BAO models (`base_omegak`, `base_w`, `base_w_wa`, `base_omegak_w_wa
 
 - **Requires** `analysis: bao`, `likelihood_mode: emulator` and `dataset: dr1`; NumTracers raises otherwise. Scaling mode's sigmas are DESI's own, measured at DESI's `z`; tracer-forecast-emulator has n(z) tables for DR1 only; and the ShapeFit `mean` networks already include z_eff(N).
 - **Lya QSO** keeps its fixed `z`, because it has no n(z) tables.
+- **`nmc`** works as with fixed `z`, `--optimize` included: the distance integral is done once per prior draw and evaluated at each design's z_eff, and the design gradient includes z_eff(N).
 
 ## ShapeFit analysis (`analysis: shapefit`)
 
