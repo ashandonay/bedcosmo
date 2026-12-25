@@ -225,7 +225,7 @@ The `prior_args_dr1_tempered_shapefit_<model>.yaml` files point at flows in `$SC
 
 ## Likelihood Model
 
-`pyro_model` samples parameters from the prior, computes BAO means, and draws features from a multivariate normal. Means are identical in both modes — `D_H/rd`, `D_M/rd`, `D_V/rd` at each bin's effective redshift. The modes differ only in the **covariance**:
+`pyro_model` samples parameters from the prior, computes BAO means, and draws features from a multivariate normal. The means are `D_H/rd`, `D_M/rd`, `D_V/rd` at each bin's effective redshift, which is DESI's published `z` in `desi_data.csv` for every design unless [`vary_z_eff`](#vary_z_eff) is on (emulator mode only). With it off, the modes differ only in the **covariance**:
 
 ### `likelihood_mode: scaling`
 
@@ -276,6 +276,24 @@ Each network covers the N_tracers box it was trained on (`x_train_min`/`x_train_
 `emulators.yaml` is keyed `<analysis>: <dataset>: <cosmo_model>: <quantity>: <tracer_bin>`, mirroring `$SCRATCH/tracer-forecast-emulator/{analysis}/models/{dataset}/{cosmo_model}/` (tracer-forecast-emulator's `util.data_root`). For bao, `<quantity>` is the forecast space (`config` | `fourier`) and `emulator_space` picks one per run. At submission the checkpoints are copied into the run's `artifacts/emulators/<tracer_bin>.pt`.
 
 The extended BAO models (`base_omegak`, `base_w`, `base_w_wa`, `base_omegak_w_wa`) point at `base`'s checkpoints (`../base/...`; relative paths are normalised, so no `models/dr1/<cosmo_model>/` directory has to exist). Those take `(N_tracers, Om, hrdrag)`, which is exact under `fiducial`: the covariance is fixed at flat ΛCDM, as DESI fixes its BAO covariance whatever model it fits, and `Ok`, `w0` and `wa` only enter the mean. A dict may move `Om` and `hrdrag`. `cosmology` needs emulators trained on the extended model and is refused until those exist.
+
+### `vary_z_eff`
+
+`vary_z_eff: true` (or `--vary-z-eff`; default `false`) evaluates each bin's BAO mean at the effective redshift of the design's passed `N_tracers` instead of the fixed `z` in `desi_data.csv`. The emulators' sigmas are defined at z_eff(N), so the mean and covariance then describe the same redshift. z_eff follows from the tracer counts; it is not a design variable.
+
+`_mean_z_eff` gets it from tracer-forecast-emulator's `util.effective_redshift` (DESI 2024 III Eq. 2.1): the n(z) slices weighted by the squared FKP-weighted density, whose weights change with N. It is computed in the fiducial frame, so it does not depend on the sampled cosmology. At the nominal design it is within 0.13% of DESI's published values. z_eff when a bin's DR1 count is scaled by 0.25, 1 and 4:
+
+| Bin | 0.25x | 1x | 4x |
+|---|---|---|---|
+| BGS | 0.2931 | 0.2954 | 0.2968 |
+| LRG1 | 0.5098 | 0.5096 | 0.5094 |
+| LRG2 | 0.7062 | 0.7059 | 0.7057 |
+| LRG3+ELG1 | 0.9169 | 0.9293 | 0.9371 |
+| ELG2 | 1.3040 | 1.3167 | 1.3353 |
+| QSO | 1.4891 | 1.4904 | 1.4938 |
+
+- **Requires** `analysis: bao`, `likelihood_mode: emulator` and `dataset: dr1`; NumTracers raises otherwise. Scaling mode's sigmas are DESI's own, measured at DESI's `z`; tracer-forecast-emulator has n(z) tables for DR1 only; and the ShapeFit `mean` networks already include z_eff(N).
+- **Lya QSO** keeps its fixed `z`, because it has no n(z) tables.
 
 ## ShapeFit analysis (`analysis: shapefit`)
 
