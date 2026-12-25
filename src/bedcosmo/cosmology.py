@@ -5,7 +5,6 @@ This module provides shared cosmology functions and a CosmologyMixin class that
 can be inherited by experiment classes to compute standard cosmological distances.
 """
 
-import math
 import torch
 from astropy import constants
 
@@ -396,8 +395,8 @@ class CosmologyMixin:
         """
         Compute D_M/r_d (transverse comoving distance over sound horizon).
 
-        Uses Simpson's rule integration in ln(a) coordinates with
-        sophisticated curvature handling.
+        Uses Simpson's rule in ln(1+z), once per set of cosmological parameters: redshifts with
+        batch axes of their own (one set per design) share the integral. Differentiable in z_eff.
 
         Args:
             z_eff: Redshift(s) to evaluate at
@@ -420,58 +419,21 @@ class CosmologyMixin:
         DTYPE = torch.float64
         dev = self.device
 
-        # Redshifts with batch axes of their own (one set per design) broadcast against theta's.
-        plate = torch.broadcast_shapes(
-            _infer_plate_shape(dev, DTYPE, Om, Ok, w0, wa, hrdrag),
-            torch.as_tensor(z_eff).shape[:-1],
-        )
-
-        def to_plate1(x, default=None):
-            if x is None:
-                x = default
-            t = torch.as_tensor(x, device=dev, dtype=DTYPE)
-            return t.reshape(1).expand(plate + (1,)) if t.ndim == 0 else t.expand(plate + (1,))
-
-        Om = to_plate1(Om)
-        Ok = to_plate1(FIDUCIAL_PARAMS['Ok'] if Ok is None else Ok)
-        w0 = to_plate1(FIDUCIAL_PARAMS['w0'] if w0 is None else w0)
-        wa = to_plate1(FIDUCIAL_PARAMS['wa'] if wa is None else wa)
-        hrdrag = to_plate1(hrdrag)
-
-        # targets in z / ln a
         z_eff = torch.as_tensor(z_eff, device=dev, dtype=DTYPE)
         if z_eff.ndim == 0:
             z_eff = z_eff[None]
+        Ok = torch.as_tensor(FIDUCIAL_PARAMS['Ok'] if Ok is None else Ok, device=dev, dtype=DTYPE)
+        hrdrag = torch.as_tensor(hrdrag, device=dev, dtype=DTYPE)
+        # (c/H0)/r_d
+        prefac = self.c / (getattr(self, "hrdrag_multiplier", 100.0) * hrdrag)
 
-        if z_eff.ndim == 1:
-            Nz = z_eff.shape[0]
-            z_eval = z_eff.reshape(*([1] * len(plate)), Nz).expand(plate + (Nz,))
-        else:
-            assert z_eff.shape[-1] > 0, "z must have a last dimension Nz > 0"
-            if tuple(z_eff.shape[:-1]) != tuple(plate):
-                z_eval = torch.broadcast_to(z_eff, plate + (z_eff.shape[-1],))
-            else:
-                z_eval = z_eff
-
-        ln_a_ev = -torch.log1p(z_eval)
-
-        # base Simpson grid in ln a (odd length) & merge exact eval nodes
-        zmax = float(z_eval.max())
-        a_min = 1.0 / (1.0 + zmax)
-        ln_a_base = torch.linspace(math.log(a_min), 0.0, int(n_int) | 1, device=dev, dtype=DTYPE)
-        ln_a_all = torch.unique(torch.cat([ln_a_base, ln_a_ev.reshape(-1)])).sort().values
-        if ln_a_all[-1].abs() > 0:
-            ln_a_all = torch.unique(torch.cat([ln_a_all, torch.zeros(1, device=dev, dtype=DTYPE)])).sort().values
-        if (ln_a_all.numel() % 2) == 0:
-            mid = 0.5 * (ln_a_all[-2] + ln_a_all[-1])
-            ln_a_all = torch.unique(torch.cat([ln_a_all, mid[None]])).sort().values
-
-        a_all = torch.exp(ln_a_all)
-        z_all = 1.0 / a_all - 1.0
-        zB = z_all.reshape(*([1] * len(plate)), -1).expand(plate + (ln_a_all.numel(),))
-
-        DH_over_rd_all = self.D_H_func(
-            zB,
+        # With u = ln(1+z), D_C/D_H0 = ∫_0^u du' (1+z')/E(z'): z only sets the upper limit. So
+        # integrate once per theta on a grid shared by every redshift, whatever batch axes z has.
+        u = torch.log1p(z_eff)
+        u_max = max(float(u.detach().max()), 1e-3)  # floor: at z = 0 the grid would have no length
+        grid = torch.linspace(0.0, u_max, int(n_int) | 1, device=dev, dtype=DTYPE)
+        DH_over_rd = self.D_H_func(
+            torch.expm1(grid),
             Om,
             Ok,
             w0,
@@ -484,21 +446,21 @@ class CosmologyMixin:
             T_cmb=T_cmb,
             include_radiation=include_radiation,
         )
+        integ = torch.exp(grid) * DH_over_rd / prefac  # (theta plate, n_int)
+        cum = _cumsimpson(grid, integ, dim=-1)
 
-        hrdrag_multiplier = getattr(self, "hrdrag_multiplier", 100.0)
-        pref = torch.as_tensor(self.c, device=dev, dtype=DTYPE) / (hrdrag_multiplier * hrdrag)
-        pref = pref.expand_as(DH_over_rd_all)
-        E_all = (pref / DH_over_rd_all).clamp_min(torch.finfo(DTYPE).tiny * 1e6)
-
-        # integrate: ∫ d ln a / (a E(a)) from a(z)→1
-        aB = a_all.reshape(*([1] * len(plate)), -1).expand_as(E_all)
-        integ = 1.0 / (aB * E_all)
-        cum = _cumsimpson(ln_a_all, integ, dim=-1)
-        cum_1 = cum[..., -1:]
-
-        # exact pick at ln a(z) (we merged nodes above)
-        idx = torch.searchsorted(ln_a_all, ln_a_ev)
-        DC_over_DH0 = cum_1 - torch.gather(cum, -1, idx)
+        # At each u: the Simpson sum up to the interval pair that holds it, plus the integral of
+        # that pair's parabola up to u (s = steps into the pair). Differentiable in z.
+        step = grid[1]
+        i0 = 2 * (u.detach() / (2 * step)).long().clamp(max=(grid.numel() - 3) // 2)
+        s = (u - grid[i0]) / step
+        plate = torch.broadcast_shapes(integ.shape[:-1], u.shape[:-1])
+        i0 = i0.expand(plate + i0.shape[-1:])
+        integ = integ.expand(plate + integ.shape[-1:])
+        f0, f1, f2 = (torch.gather(integ, -1, i0 + k) for k in range(3))
+        DC_over_DH0 = torch.gather(cum.expand_as(integ), -1, i0) + step * (
+            f0 * s + (4.0 * f1 - 3.0 * f0 - f2) * s**2 / 4.0 + (f0 - 2.0 * f1 + f2) * s**3 / 6.0
+        )
 
         # curvature mapping (with flat-limit series)
         absOk = torch.abs(Ok)
@@ -512,8 +474,6 @@ class CosmologyMixin:
         series = DC_over_DH0 * (1.0 + (Ok * DC_over_DH0**2) / 6.0 + (Ok**2 * DC_over_DH0**4) / 120.0)
         geom = torch.where(tiny, series, torch.where(Ok != 0, Skx / den, Skx))
 
-        # (c/H0)/r_d
-        prefac = torch.as_tensor(self.c, device=dev, dtype=DTYPE) / (hrdrag_multiplier * hrdrag)
         return prefac * geom
 
     @profile_method
