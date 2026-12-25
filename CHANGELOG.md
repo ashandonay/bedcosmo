@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.2] - 2026-12-24
+
+### Added
+
+- The num_tracers README documents `vary_z_eff`: what it changes, how far z_eff moves with a bin's tracer count, and what
+  it requires.
+
+### Fixed
+
+- The num_tracers README said the BAO means are identical in both likelihood modes. That holds only with `vary_z_eff` off.
+
 ## [0.13.1] - 2026-12-23
 
 ### Fixed
