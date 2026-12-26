@@ -128,6 +128,7 @@ def test_num_tracers_flags_sigma_ceiling_draws():
     exp = SimpleNamespace(likelihood_mode="emulator", nominal_design=torch.zeros(2))
     exp._SIGMA_CEILING = NumTracers._SIGMA_CEILING
     exp._input_clamp_stats = lambda: 0.0
+    exp.prediction_stats = lambda: {}
     # Two design columns, then observations: one in-domain row, one at the ceiling.
     context = torch.tensor(
         [
@@ -143,3 +144,7 @@ def test_num_tracers_flags_sigma_ceiling_draws():
 
     exp.likelihood_mode = "scaling"
     assert NumTracers.training_batch_stats(exp, context) == {}
+
+    # ShapeFit's scaling mode still takes its means from networks, so their check is logged.
+    exp.prediction_stats = lambda: {"frac_f_sigmar_nonpositive": 0.25}
+    assert NumTracers.training_batch_stats(exp, context) == {"frac_f_sigmar_nonpositive": 0.25}

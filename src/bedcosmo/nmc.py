@@ -915,6 +915,7 @@ def main():
                 args.chunk_size,
             )
         runtime = time.time() - t0
+        prediction_stats = experiment.prediction_stats()
         # Nested subsets of the inner sample exist only with two or more chunks.
         allocation = None
         if len(inner["upper_by_n_inner"]) >= 2:
@@ -1095,6 +1096,8 @@ def main():
             "allocation": allocation,
             # With --budget: the pilot's estimates and the n_outer, n_inner they chose.
             "budget": budget,
+            # The experiment's checks on its own predictions, over the scoring of the pool.
+            "prediction_stats": prediction_stats,
             "input_designs": designs.tolist(),
             "nominal_index": nominal_index,
             "nominal_added": len(designs) > n_configured,
@@ -1133,6 +1136,8 @@ def main():
         bracket = float(np.max(upper.mean(0) - lower.mean(0)))
         mlflow.log_metric("optimal_eig", summary["optimal_eig"])
         mlflow.log_metric("max_bracket_width", bracket)
+        if prediction_stats:
+            mlflow.log_metrics(prediction_stats)
         if nominal_index is not None:
             mlflow.log_metric("nominal_eig", eig_data["nominal_eig"])
         print(f"Wrote {eig_path}")

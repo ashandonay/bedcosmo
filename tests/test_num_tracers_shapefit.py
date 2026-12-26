@@ -396,3 +396,37 @@ def test_w_wa_likelihood_follows_w0_except_fixed_covariance(exp_w_wa):
     _, cov_fixed = fixed._shapefit_likelihood(n_tracers, params)
     assert torch.equal(cov_fixed[0], cov_fixed[1])
     assert torch.allclose(cov_fixed[0], cov[0])
+
+
+@pytest.mark.parametrize("mode", ["emulator", "scaling"])
+def test_nonpositive_f_sigmar_is_counted_and_warned_once(mode, monkeypatch):
+    import warnings
+
+    exp = _make_exp(likelihood_mode=mode)
+    exp.prediction_stats()  # drop what construction evaluated
+    theta = {n: torch.full((4, 1), v, dtype=torch.float64) for n, v in exp._SHAPEFIT_FIDUCIAL.items()
+             if n in exp.cosmo_params}
+    clean = exp.likelihood(theta, exp.nominal_design)
+    assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.0}
+
+    predict = exp._shapefit_predict
+
+    def broken(quantity, tracer_bin, n_tracers, parameters):
+        y = predict(quantity, tracer_bin, n_tracers, parameters).clone()
+        if quantity == "mean" and tracer_bin == "BGS":
+            y[0, 2] = -0.1
+        if quantity == "mean" and tracer_bin == "QSO":
+            y[0, 2], y[2, 2] = -0.1, float("nan")
+            y[1, 3] = -5.0  # m may be negative
+        return y
+
+    monkeypatch.setattr(exp, "_shapefit_predict", broken)
+    mean, _ = exp.likelihood(theta, exp.nominal_design)
+    assert mean[0, 2] == -0.1 and torch.equal(mean[3], clean[0][3])  # reported, not changed
+    with pytest.warns(RuntimeWarning, match=r"50% of 4 likelihood evaluations \(BGS 25%, QSO 50%\)"):
+        assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.5}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.0}  # reset by the read
+        exp.likelihood(theta, exp.nominal_design)
+        assert exp.training_batch_stats(torch.zeros(2, exp.context_dim))["frac_f_sigmar_nonpositive"] == 0.5

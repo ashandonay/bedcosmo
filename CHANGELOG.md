@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.13.4] - 2026-12-24
+## [0.13.5] - 2026-12-25
 
 ### Changed
 
@@ -19,6 +19,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   EIGs on the same draws changed by under 1e-4 bits. In ShapeFit `base_w_wa`, about 1 prior draw in 6000 changes by over
   0.1 bits, up to thousands: there the `mean` networks are so steep (mostly at w0 + wa just below 0) that the float64
   networks move as much when their inputs change by 1 part in 10^7.
+
+## [0.13.4] - 2026-12-25
+
+### Added
+
+- num_tracers' ShapeFit analysis reports unphysical mean predictions. `frac_f_sigmar_nonpositive`, the fraction of
+  likelihood evaluations where a mean network gives f_sigmar <= 0 (or NaN) in any tracer bin, is logged during training
+  and by `nmc`, with one warning that gives the fraction for each bin. Predictions and EIGs are unchanged.
+- `BaseExperiment.prediction_stats`: checks an experiment runs on its own predictions. `nmc` saves them in `eig_data`
+  (`prediction_stats`) and logs them to MLflow.
 
 ## [0.13.3] - 2026-12-24
 

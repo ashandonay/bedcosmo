@@ -438,6 +438,9 @@ class _TrapExperiment:
         self.designs = torch.tensor([[0.99, 0.01], [0.85, 0.15]], dtype=torch.float64)
         self.prior_flow_use_cache = True
 
+    def prediction_stats(self):
+        return {}
+
     def add_nominal_to_designs(self):
         self.designs = torch.cat([self.designs, self.designs[1:].flip(-1)])
         return len(self.designs) - 1
@@ -562,6 +565,9 @@ class _AllocationExperiment:
         )
         self.prior_flow_use_cache = True
 
+    def prediction_stats(self):
+        return {"frac_bad": 0.25}
+
     def add_nominal_to_designs(self):
         nominal = torch.tensor([[0.1, 0.1, 0.1, 0.7]], dtype=torch.float64)
         self.designs = torch.cat([self.designs, nominal])
@@ -622,6 +628,8 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     eig_data = json.loads(eig_path.read_text())
     assert eig_data["n_inner"] == 200
     assert eig_data["optimized"]["n_inner"] == 200
+    assert eig_data["prediction_stats"] == {"frac_bad": 0.25}
+    assert mlflow.get_run(run_id).data.metrics["frac_bad"] == 0.25
     assert eig_data["optimized"]["score_n_inner"] == 400
 
 
