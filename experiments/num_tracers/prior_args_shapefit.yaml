@@ -99,3 +99,10 @@ constraints:
     affected_parameters: ["w0", "wa"]
     bounds:
       upper: 0
+
+  # Matter outweighs dark energy at every z > 10 (base_w_wa only; base ignores it): where it does
+  # not, many cosmologies have no ShapeFit forecast and the emulators extrapolate.
+  matter_de_equality:
+    affected_parameters: ["omega_cdm", "omega_b", "h", "w0", "wa"]
+    bounds:
+      upper: 10
