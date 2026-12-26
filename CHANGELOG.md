@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.5] - 2026-12-25
+
+### Changed
+
+- num_tracers' emulator networks run in float32, the dtype they were trained and saved in, instead of bedcosmo's float64
+  default. Inputs are still standardized, outputs decoded and covariances assembled in float64. On an RTX 3090 shared
+  with another job, a theta-dependent likelihood (`emulator_covariance: cosmology`) is 8.7x faster for ShapeFit `base`,
+  5x for ShapeFit `base_w_wa`, 2.5x for BAO `base_omegak_w_wa` and 1.6x for BAO `base`.
+- This applies to training and eval as well as `nmc`, and moves num_tracers emulator-mode results slightly.
+  Log-likelihoods of prior draws change by 2e-6 to 2e-5 bits (median) and by under 0.01 bits for 99.9% of them; `nmc`
+  EIGs on the same draws changed by under 1e-4 bits. In ShapeFit `base_w_wa`, about 1 prior draw in 6000 changes by over
+  0.1 bits, up to thousands: there the `mean` networks are so steep (mostly at w0 + wa just below 0) that the float64
+  networks move as much when their inputs change by 1 part in 10^7.
+
 ## [0.13.4] - 2026-12-25
 
 ### Added
