@@ -158,6 +158,15 @@ Each entry under `parameters` defines a `distribution` (type + bounds), optional
 
 - `valid_densities` — `Om + Ok` within `[0, 1]`
 - `high_z_matter_dom` — `w0 + wa <= 0`
+- `matter_de_equality` (optional, ShapeFit `base_w_wa`) — matter outweighs dark energy at every redshift above `upper`. `w0 + wa < 0` alone only guarantees this at infinite redshift: with Ω_m = 0.315, `w0 = 0.9, wa = -1.12` is dark-energy dominated up to z ≈ 520. Many cosmologies like that have no ShapeFit forecast to train on (the no-wiggle spectrum fails), so the emulators extrapolate there and can predict f_σr ≤ 0. The cut does not bound the ratio itself: at w0 + wa ≈ 0 and high Ω_m, dark energy can stay a large, constant fraction of matter without exceeding it, and a few negative predictions remain. EIGs under it are conditional on it. No shipped `prior_args` file sets it; to use it, add
+
+  ```yaml
+  constraints:
+    matter_de_equality:
+      affected_parameters: ["omega_cdm", "omega_b", "h", "w0", "wa"]
+      bounds:
+        upper: 10
+  ```
 
 | File | Use |
 |------|-----|

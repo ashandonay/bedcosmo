@@ -208,6 +208,18 @@ class _NeutrinoTableCache:
         return self.a, self.fnu, self.lna
 
 
+def matter_outweighs_de_above(z, omega_m, w0, wa):
+    """True where rho_DE < rho_m at every redshift above ``z`` (flat w0/wa cosmology, w0 + wa < 0).
+
+    rho_DE/rho_m = (1 - Om)/Om * (1+z)^(3(w0+wa)) * exp(-3 wa z/(1+z)). For w0 + wa < 0 it falls
+    with z beyond its single peak, at 1+z = wa/(w0+wa), so the largest ratio above ``z`` sits at
+    the peak or at ``z``, whichever is higher. Rows with w0 + wa >= 0 are meaningless here.
+    """
+    peak = (wa / (w0 + wa)).clamp(min=1.0 + z)
+    log_ratio = torch.log((1 - omega_m) / omega_m) + 3 * (w0 + wa) * torch.log(peak) - 3 * wa * (1 - 1 / peak)
+    return log_ratio < 0
+
+
 class CosmologyMixin:
     """
     Mixin class providing standard cosmology distance calculations.

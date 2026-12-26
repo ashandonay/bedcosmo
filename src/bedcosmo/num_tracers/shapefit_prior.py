@@ -54,6 +54,7 @@ import torch
 import yaml
 from torch import nn
 
+from bedcosmo.cosmology import matter_outweighs_de_above
 from bedcosmo.util import get_experiment_config_path
 
 # Fixed neutrino density of the DESI fiducial (one massive 0.06 eV neutrino), as in
@@ -88,7 +89,7 @@ def omega_m(omega_cdm, omega_b, h):
 
 class ShapeFitBox:
     """pi_box of a prior_args YAML over one shapefit cosmo_model: uniform bounds, Gaussian
-    log-densities, the omega_m_domain cut and any linear sum constraint."""
+    log-densities, the omega_m_domain and matter_de_equality cuts and any linear sum constraint."""
 
     def __init__(self, cosmo_model, prior_args_path="prior_args_shapefit.yaml", device="cpu"):
         self.cosmo_model = cosmo_model
@@ -120,6 +121,8 @@ class ShapeFitBox:
         self.gaussian = ~torch.isnan(self.loc)
         constraints = prior_args.get("constraints", {})
         self.constraints = {c: constraints[c] for c in model.get("constraints", [])}
+        self.constraints.update(
+            {c: constraints[c] for c in model.get("optional_constraints", []) if c in constraints})
 
     def in_support(self, theta):
         inside = ((theta > self.low) & (theta < self.high)).all(-1)
@@ -129,6 +132,10 @@ class ShapeFitBox:
                 lower_ok = total >= c["bounds"]["lower"]
                 upper_ok = total <= c["bounds"]["upper"]
                 inside &= lower_ok & upper_ok
+                continue
+            if name == "matter_de_equality":
+                wc, wb, h, w0, wa = (theta[:, self.param_names.index(p)] for p in c["affected_parameters"])
+                inside &= matter_outweighs_de_above(c["bounds"]["upper"], omega_m(wc, wb, h), w0, wa)
                 continue
             total = sum(theta[:, self.param_names.index(p)] for p in c["affected_parameters"])
             if "lower" in c["bounds"]:
