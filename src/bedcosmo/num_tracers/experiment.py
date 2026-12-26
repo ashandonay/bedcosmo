@@ -1209,8 +1209,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         return (set(self.prior) & drawn) - constrained
 
     def training_batch_stats(self, context):
+        stats = self.prediction_stats()
         if self.likelihood_mode != "emulator":
-            return {}
+            return stats
         # A draw outside the emulators' domain gets sigma at _SIGMA_CEILING, so its
         # simulated observations are ~1e8 against in-domain values of at most ~1e3.
         # Such draws are rare, unfamiliar inputs the flow can overflow on (NaN).
@@ -1219,8 +1220,51 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         y = context[..., self.nominal_design.shape[-1]:]
         capped = (y.abs() > 1e-2 * self._SIGMA_CEILING).any(-1)
         # Always present in emulator mode: the trainer averages these over ranks by name.
-        return {"frac_sigma_ceiling": capped.double().mean().item(),
+        return {**stats,
+                "frac_sigma_ceiling": capped.double().mean().item(),
                 "frac_emulator_inputs_clamped": self._input_clamp_stats()}
+
+    def prediction_stats(self):
+        """ShapeFit: ``frac_f_sigmar_nonpositive``, the fraction of likelihood evaluations since
+        the last call where a mean network gave f_sigmar <= 0 (or NaN) in any bin.
+
+        f_sigmar, a growth rate times a fluctuation amplitude, is positive in every cosmology,
+        so such a prediction is an extrapolation, and one draw's can dominate an EIG. The draws
+        are kept: this only reports them, and warns the first time there are any. The counts
+        accumulate on the device (_count_nonpositive_f_sigmar); they are read and reset here.
+        BAO reports nothing.
+        """
+        if self.analysis != "shapefit":
+            return {}
+        counts = self.__dict__.pop("_f_sigmar_counts", None)
+        if counts is None:
+            return {"frac_f_sigmar_nonpositive": 0.0}
+        frac = int(counts["rows"]) / counts["total"]
+        if frac > 0 and not self.__dict__.get("_f_sigmar_warned"):
+            self._f_sigmar_warned = True
+            per_bin = ", ".join(f"{b} {100 * int(n) / counts['total']:.2g}%"
+                                for b, n in zip(self.shapefit_bins, counts["bins"]) if n)
+            import warnings
+            warnings.warn(
+                f"the ShapeFit mean emulators predicted f_sigmar <= 0, which is unphysical, in "
+                f"{100 * frac:.2g}% of {counts['total']} likelihood evaluations ({per_bin}). These draws "
+                "are outside what the networks learned and can dominate the EIG: restrict the "
+                "prior or retrain. Logged as frac_f_sigmar_nonpositive; warned once.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return {"frac_f_sigmar_nonpositive": frac}
+
+    def _count_nonpositive_f_sigmar(self, mean):
+        """Accumulate, on ``mean``'s device and without a host sync, how many ShapeFit mean
+        vectors (..., 4 * n_bins) have f_sigmar <= 0 or NaN: per bin, and in any bin."""
+        with torch.no_grad():
+            f_sigmar = mean[..., self.shapefit_quantities.index("f_sigmar")::len(self.shapefit_quantities)]
+            bad = ~(f_sigmar.reshape(-1, len(self.shapefit_bins)) > 0)
+            counts = self.__dict__.setdefault("_f_sigmar_counts", {"bins": 0, "rows": 0, "total": 0})
+            counts["bins"] = counts["bins"] + bad.sum(0)
+            counts["rows"] = counts["rows"] + bad.any(-1).sum()
+            counts["total"] += len(bad)
 
     def _input_clamp_stats(self):
         """Fraction of emulator evaluations since the last call whose cosmology input was clipped
@@ -2790,6 +2834,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             pred = self._shapefit_predict("covar", tracer_bin, n, cov_parameters)
             blocks.append(self._shapefit_cov_block(pred[..., :n_q], pred[..., n_q:]))
         mean = torch.cat(means, dim=-1)
+        self._count_nonpositive_f_sigmar(mean)
         # At a fixed covariance cosmology the blocks carry only the design's batch axes.
         cov_batch = torch.broadcast_shapes(*(block.shape[:-2] for block in blocks))
         covariance = torch.zeros(
