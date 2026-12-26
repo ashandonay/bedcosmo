@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.14.0] - 2026-12-26
+
+### Changed
+
+- `prior_args_shapefit.yaml` sets the `matter_de_equality` constraint at z = 10, so ShapeFit `base_w_wa` runs that use it
+  draw only cosmologies where matter outweighs dark energy at every z > 10. This removes 2.2% of the prior, where the
+  emulators extrapolate and a few draws could dominate the EIG. New `base_w_wa` EIGs under this prior are not comparable
+  to earlier ones. Existing runs keep the prior saved with them, ShapeFit `base` ignores the constraint and draws the
+  same samples as before, and the tempered ShapeFit priors are unchanged.
+
 ## [0.13.6] - 2026-12-25
 
 ### Added
