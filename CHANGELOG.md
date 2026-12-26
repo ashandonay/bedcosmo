@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.6] - 2026-12-25
+
+### Added
+
+- num_tracers: an optional prior constraint for ShapeFit `base_w_wa`, `matter_de_equality`, that keeps only cosmologies
+  where matter outweighs dark energy at every redshift above its `upper` bound. Rejected draws are redrawn jointly in the
+  five parameters it couples, and the prior density is renormalized. It applies only when a `prior_args` file sets it
+  (none does), so existing configs give the same draws.
+- `models.yaml` models can list `optional_constraints`: used when the `prior_args` file defines them, not required.
+
 ## [0.13.5] - 2026-12-25
 
 ### Changed

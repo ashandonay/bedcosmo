@@ -42,7 +42,7 @@ from bedcosmo.transform import Bijector
 from bedcosmo.prior_flow import PriorFlow, is_prior_flow_file
 from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior
 from bedcosmo.base import BaseExperiment
-from bedcosmo.cosmology import CosmologyMixin, FIDUCIAL_PARAMS
+from bedcosmo.cosmology import CosmologyMixin, FIDUCIAL_PARAMS, matter_outweighs_de_above
 
 storage_path = os.environ["SCRATCH"] + "/bedcosmo/num_tracers"
 home_dir = os.environ["HOME"]
@@ -342,6 +342,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                         f"{self.cosmo_model} emulators.")
         if self.analysis == "shapefit":
             self._omega_m_log_acceptance = self._omega_m_domain_log_acceptance()
+            self._equality_log_acceptance = self._matter_de_equality_log_acceptance()
 
         if isinstance(self.prior_flow, PriorFlow):
             self.prior_flow_metadata["log_acceptance"] = self._prior_flow_log_acceptance()
@@ -668,6 +669,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                         f"Constraint '{constraint}' required by model '{self.cosmo_model}' not found in constraints"
                     )
                 param_constraints[constraint] = constraints[constraint]
+            for constraint in cosmo_models[self.analysis][self.cosmo_model].get("optional_constraints", []):
+                if constraint in constraints:
+                    param_constraints[constraint] = constraints[constraint]
 
         # Create prior for each parameter in the model
         for param_name in model_parameters:
@@ -1333,6 +1337,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 inside &= self._omega_m_in_domain(
                     *(samples[..., self.cosmo_params.index(p)] for p in self._OMEGA_M_COUPLED))
                 continue
+            if name == "matter_de_equality":
+                inside &= self._matter_de_equality_in_domain(
+                    {p: samples[..., self.cosmo_params.index(p)] for p in constraint["affected_parameters"]})
+                continue
             total = sum(samples[..., self.cosmo_params.index(p)] for p in constraint["affected_parameters"])
             bounds = constraint["bounds"]
             if "lower" in bounds:
@@ -1502,6 +1510,44 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 accepted += int(self._omega_m_in_domain(**draws).sum())
         return math.log(accepted / (n_chunks * chunk_size))
 
+    def _matter_de_equality_in_domain(self, draws):
+        """Rows where matter outweighs dark energy at every redshift above the constraint's bound."""
+        omega_m = (draws["omega_cdm"] + draws["omega_b"] + self._OMEGA_NU_FID) / draws["h"] ** 2
+        return matter_outweighs_de_above(
+            self.param_constraints["matter_de_equality"]["bounds"]["upper"], omega_m, draws["w0"], draws["wa"])
+
+    def _matter_de_equality_log_acceptance(self, n_samples=10_000_000):
+        """log P(accept) of the matter_de_equality cut, given that the other constraints hold; 0 without it.
+
+        Monte Carlo, seeded under a forked RNG like _omega_m_domain_log_acceptance.
+        """
+        if "matter_de_equality" not in self.param_constraints:
+            return 0.0
+        with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+            torch.manual_seed(0)
+            inside = self._matter_de_equality_in_domain(self._draw_shapefit_constrained((n_samples,), self.prior))
+        return math.log(int(inside.sum()) / n_samples)
+
+    def _draw_shapefit_constrained(self, shape, prior):
+        """Draws of the parameters under omega_m_domain and high_z_matter_dom, each constraint on its own."""
+        coupled = self._OMEGA_M_COUPLED
+        draws = {name: prior[name].sample(shape) for name in coupled}
+        while True:
+            reject = ~self._omega_m_in_domain(**draws)
+            if not reject.any():
+                break
+            for name in coupled:
+                draws[name] = torch.where(reject, prior[name].sample(shape), draws[name])
+        if "high_z_matter_dom" in self.param_constraints:
+            w0wa_samples = self._w0wa_prior(prior).sample(shape)
+            draws["w0"], draws["wa"] = w0wa_samples[..., 0], w0wa_samples[..., 1]
+        return draws
+
+    def _w0wa_prior(self, prior):
+        return ConstrainedUniform2D(
+            {"w0": prior["w0"], "wa": prior["wa"]},
+            **self.param_constraints["high_z_matter_dom"]["bounds"])
+
     def _sample_shapefit_parameters(self, sample_shape, prior):
         """Draw the omega-basis cosmology, rejecting Omega_m outside the emulator domain.
 
@@ -1513,6 +1559,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         jointly from the prior until every row is inside. Under ``high_z_matter_dom``
         (base_w_wa) the (w0, wa) pair is uniform on w0 + wa < 0, as in the BAO models and
         the emulators' training generator. The other parameters are independent.
+
+        ``matter_de_equality`` (optional, base_w_wa) couples all five: rows where dark energy
+        outweighs matter above its redshift bound are redrawn jointly, so the accepted draws
+        follow the same prior restricted to the rest. Its -log P(accept) also goes on omega_cdm.
 
         Accepted draws have density prior(theta) * 1[in domain] / P(accept). Each coupled
         site records its marginal prior log-density, and omega_cdm also carries
@@ -1526,23 +1576,22 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 "prior would record the wrong truncated density.")
         shape = torch.Size(sample_shape)
         coupled = self._OMEGA_M_COUPLED
-        draws = {name: prior[name].sample(shape) for name in coupled}
-        while True:
-            reject = ~self._omega_m_in_domain(**draws)
-            if not reject.any():
-                break
-            for name in coupled:
-                draws[name] = torch.where(reject, prior[name].sample(shape), draws[name])
+        draws = self._draw_shapefit_constrained(shape, prior)
+        if "matter_de_equality" in self.param_constraints:
+            while True:
+                reject = ~self._matter_de_equality_in_domain(draws)
+                n_reject = int(reject.sum())
+                if n_reject == 0:
+                    break
+                redrawn = self._draw_shapefit_constrained((n_reject,), prior)
+                for name in draws:
+                    draws[name][reject] = redrawn[name]
         log_densities = {name: prior[name].log_prob(draws[name]) for name in coupled}
-        log_densities[coupled[0]] = log_densities[coupled[0]] - self._omega_m_log_acceptance
+        log_densities[coupled[0]] = (
+            log_densities[coupled[0]] - self._omega_m_log_acceptance - self._equality_log_acceptance)
 
         if "high_z_matter_dom" in self.param_constraints:
-            w0wa = ConstrainedUniform2D(
-                {"w0": prior["w0"], "wa": prior["wa"]},
-                **self.param_constraints["high_z_matter_dom"]["bounds"])
-            w0wa_samples = w0wa.sample(shape)
-            draws["w0"], draws["wa"] = w0wa_samples[..., 0], w0wa_samples[..., 1]
-            log_densities["w0"] = -math.log(float(w0wa.areas.sum()))
+            log_densities["w0"] = -math.log(float(self._w0wa_prior(prior).areas.sum()))
             log_densities["wa"] = 0.0
 
         parameters = {}

@@ -16,8 +16,10 @@ import os
 import numpy as np
 import pytest
 import torch
+import yaml
 
-from bedcosmo.util import init_experiment
+from bedcosmo.cosmology import matter_outweighs_de_above
+from bedcosmo.util import get_experiment_config_path, init_experiment
 
 _CKPT_DIR = os.path.join(
     os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "shapefit",
@@ -430,3 +432,68 @@ def test_nonpositive_f_sigmar_is_counted_and_warned_once(mode, monkeypatch):
         assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.0}  # reset by the read
         exp.likelihood(theta, exp.nominal_design)
         assert exp.training_batch_stats(torch.zeros(2, exp.context_dim))["frac_f_sigmar_nonpositive"] == 0.5
+
+
+_EQUALITY = {"affected_parameters": ["omega_cdm", "omega_b", "h", "w0", "wa"], "bounds": {"upper": 10}}
+
+
+@pytest.fixture(scope="module")
+def exp_equality():
+    if not os.path.isdir(_W_WA_DIR):
+        pytest.skip("shapefit dr1/base_w_wa emulator checkpoints not available")
+    with open(get_experiment_config_path("num_tracers", "prior_args_shapefit.yaml")) as f:
+        prior_args = yaml.safe_load(f)
+    prior_args["constraints"]["matter_de_equality"] = _EQUALITY
+    return _make_exp(cosmo_model="base_w_wa", prior_args_path=None, prior_args=prior_args)
+
+
+def test_matter_outweighs_de_above_matches_a_redshift_scan():
+    n = 5000
+    g = torch.Generator().manual_seed(0)
+    om = 0.01 + 0.98 * torch.rand(n, generator=g, dtype=torch.float64)
+    w0 = -3 + 4 * torch.rand(n, generator=g, dtype=torch.float64)
+    wa = -3 + 5 * torch.rand(n, generator=g, dtype=torch.float64)
+    keep = w0 + wa < 0
+    om, w0, wa = om[keep], w0[keep], wa[keep]
+    x = torch.linspace(np.log(11.0), np.log(1e7), 20_000, dtype=torch.float64)[:, None]
+    ratio = torch.log((1 - om) / om) + 3 * (w0 + wa) * x - 3 * wa * (1 - torch.exp(-x))
+    scan = (ratio < 0).all(0)
+    assert (matter_outweighs_de_above(10, om, w0, wa) != scan).sum() <= 2  # rows on the edge
+    assert 0.02 < (~scan).double().mean() < 0.2
+
+
+def test_equality_cut_restricts_the_same_prior(exp_w_wa, exp_equality):
+    import pyro
+    from pyro import poutine
+
+    n = 200_000
+
+    def draw(exp):
+        def model():
+            with pyro.plate("p", n):
+                return exp.sample_parameters((n,))
+        tr = poutine.trace(model).get_trace()
+        tr.compute_log_prob()
+        x = torch.stack([tr.nodes[k]["value"] for k in exp.cosmo_params], -1)
+        return x, sum(tr.nodes[k]["log_prob"] for k in exp.cosmo_params)
+
+    full, _ = draw(exp_w_wa)
+    cut, recorded = draw(exp_equality)
+    assert exp_equality._in_prior_support(cut).all()
+    kept = full[exp_equality._in_prior_support(full)]
+    accept = np.exp(exp_equality._equality_log_acceptance)
+    assert len(kept) / n == pytest.approx(accept, abs=5 * np.sqrt(accept * (1 - accept) / n))
+    # Rejecting from the uncut prior and sampling the cut one give the same distribution.
+    se = full.std(0) * np.sqrt(1 / n + 1 / len(kept))
+    assert ((cut.mean(0) - kept.mean(0)).abs() < 5 * se).all()
+    assert torch.allclose(cut.std(0), kept.std(0), rtol=0.02)
+    # Recorded density: the uncut density over the acceptance.
+    expected = sum(exp_equality.prior[k].log_prob(cut[:, i]) for i, k in enumerate(exp_equality.cosmo_params)
+                   if k not in ("w0", "wa"))
+    expected = expected - np.log(15.5) - exp_equality._omega_m_log_acceptance - np.log(accept)
+    assert torch.allclose(recorded, expected, atol=1e-4)
+
+
+def test_equality_cut_is_off_by_default(exp_w_wa):
+    assert "matter_de_equality" not in exp_w_wa.param_constraints
+    assert exp_w_wa._equality_log_acceptance == 0.0
