@@ -192,6 +192,9 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.prior_kde_path = None
         self.artifacts_dir = artifacts_dir
         self.sed_prior: EmpiricalSedPrior | None = None
+        # False draws every prior sample fresh: from the prior flow instead of its cache, and
+        # from the empirical prior instead of its fixed pool of rows. bedcosmo.nmc needs that.
+        self.prior_flow_use_cache = True
         self._init_input_transform_options(
             input_transform_type=input_transform_type,
             joint_transform_shrinkage=joint_transform_shrinkage,
@@ -1409,11 +1412,17 @@ class NumVisits(BaseExperiment, CosmologyMixin):
     @profile_method
     def sample_parameters(self, sample_shape, prior=None, use_prior_flow=True, **kwargs):
         """
-        Sample parameters from analytic prior, prior flow, or empirical KDE pool.
+        Sample parameters from analytic prior, prior flow, or empirical prior.
+
+        The empirical prior indexes its pool of rows, or draws new ones from the fitted density
+        when ``prior_flow_use_cache`` is False.
         """
         if self.cosmo_model == "empirical" and self.sed_prior is not None:
             n = int(np.prod(sample_shape)) if sample_shape else 1
-            rows = self.sed_prior.sample_batch(n)
+            if self.prior_flow_use_cache:
+                rows = self.sed_prior.sample_batch(n)
+            else:
+                rows = self.sed_prior.sample_fresh(n)
             return self._prior_rows_to_param_dict(rows, sample_shape)
 
         if use_prior_flow and self.prior_flow is not None:
@@ -1657,9 +1666,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         batch_shape = nvisits.shape[:-1]
 
         if self.cosmo_model == "empirical" and self.sed_prior is not None:
-            n = int(np.prod(batch_shape))
-            rows = self.sed_prior.sample_batch(n)
-            parameters = self._prior_rows_to_param_dict(rows, batch_shape)
+            parameters = self.sample_parameters(batch_shape)
             for name, val in parameters.items():
                 pyro.sample(name, dist.Delta(val.squeeze(-1)).to_event(0))
         elif hasattr(self, "prior_flow") and self.prior_flow is not None:

@@ -661,33 +661,10 @@ class EmpiricalSedPrior:
         if int(pool_size) <= 0:
             raise ValueError("pool_size must be positive")
         dev = torch.device(device) if device is not None else self.pool.pool.device
+        x = self._sample_native_flow(int(pool_size), int(seed))
         bmin = self.artifact.get("feature_bounds_min")
         bmax = self.artifact.get("feature_bounds_max")
-        if bmin is not None and bmax is not None:
-            bmin = np.asarray(bmin, dtype=np.float64)
-            bmax = np.asarray(bmax, dtype=np.float64)
-            accepted: list[np.ndarray] = []
-            n_accepted = 0
-            attempt = 0
-            while n_accepted < int(pool_size) and attempt < 100:
-                remaining = int(pool_size) - n_accepted
-                candidates = self.native_flow.sample(
-                    max(1024, 2 * remaining), seed=int(seed) + attempt
-                ).astype(np.float64)
-                inside = np.all((candidates >= bmin) & (candidates <= bmax), axis=1)
-                if np.any(inside):
-                    kept = candidates[inside][:remaining]
-                    accepted.append(kept)
-                    n_accepted += len(kept)
-                attempt += 1
-            if n_accepted < int(pool_size):
-                raise RuntimeError(
-                    "Could not draw enough native-flow samples inside the empirical "
-                    f"training support: accepted {n_accepted}/{pool_size} after {attempt} batches"
-                )
-            x = np.concatenate(accepted, axis=0)
-        else:
-            x = self.native_flow.sample(int(pool_size), seed=int(seed)).astype(np.float64)
+        if bmin is None or bmax is None:
             bmin = x.min(axis=0)
             bmax = x.max(axis=0)
         pool = torch.tensor(x, device=dev, dtype=torch.float64)
@@ -699,6 +676,33 @@ class EmpiricalSedPrior:
             bounds_max=torch.tensor(bmax, device=dev, dtype=torch.float64),
         )
         self.prior_source = "flow"
+
+    def _sample_native_flow(self, n: int, seed: int) -> np.ndarray:
+        """``n`` native-flow rows, redrawn until inside the artifact's training support if it has one."""
+        bmin = self.artifact.get("feature_bounds_min")
+        bmax = self.artifact.get("feature_bounds_max")
+        if bmin is None or bmax is None:
+            return self.native_flow.sample(n, seed=seed).astype(np.float64)
+        accepted: list[np.ndarray] = []
+        n_accepted = 0
+        attempt = 0
+        while n_accepted < n and attempt < 100:
+            remaining = n - n_accepted
+            candidates = self.native_flow.sample(
+                max(1024, 2 * remaining), seed=seed + attempt
+            ).astype(np.float64)
+            inside = np.all((candidates >= bmin) & (candidates <= bmax), axis=1)
+            if np.any(inside):
+                kept = candidates[inside][:remaining]
+                accepted.append(kept)
+                n_accepted += len(kept)
+            attempt += 1
+        if n_accepted < n:
+            raise RuntimeError(
+                "Could not draw enough native-flow samples inside the empirical "
+                f"training support: accepted {n_accepted}/{n} after {attempt} batches"
+            )
+        return np.concatenate(accepted, axis=0)
 
     def log_prob_gaussianized_from_native(
         self,
@@ -807,6 +811,21 @@ class EmpiricalSedPrior:
     ) -> torch.Tensor:
         """Draw up to ``n`` unique pool rows without replacement."""
         return sample_prior_pool_unique(self.pool, n, generator=generator)
+
+    def sample_fresh(self, n: int) -> torch.Tensor:
+        """Draw ``n`` new rows from the prior itself rather than the pool; shape ``(n, n_features)``.
+
+        The pool is a fixed set of rows that training reuses for speed. This samples the
+        distribution the pool came from (joint spline, native flow or KDE), on the CPU. The
+        seed comes from torch's global generator, whose state the draw leaves alone otherwise.
+        """
+        seed = int(torch.randint(2**31, ()))
+        with torch.random.fork_rng(devices=[]):  # the flows seed the global generator
+            if self.uses_flow_prior():
+                rows = self._sample_native_flow(n, seed)
+            else:
+                rows = sample_sed_prior(self.artifact, n, seed=seed)
+        return torch.tensor(rows, device=self.pool.pool.device, dtype=torch.float64)
 
     def rows_to_param_dict(
         self,

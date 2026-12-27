@@ -249,6 +249,17 @@ def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path, 
     torch.testing.assert_close(fractions, rows[:, :3])
     torch.testing.assert_close(log_s, rows[:, 3])
     torch.testing.assert_close(z, rows[:, 4])
+    # Pool rows by default (training); nmc turns the switch off and gets new rows. The atom's row
+    # is the prior's own point mass, so it repeats either way.
+    pool = {tuple(r) for r in experiment.sed_prior.pool.pool.tolist()}
+    pool.discard(tuple(prior.metadata["atomic_rows"][-1]))
+    for use_cache in (True, False):
+        experiment.prior_flow_use_cache = use_cache
+        drawn = torch.cat(list(experiment.sample_parameters((200,)).values()), dim=-1)
+        in_pool = sum(tuple(r) in pool for r in drawn.tolist())
+        assert drawn.shape == (200, 5)
+        assert in_pool > 150 if use_cache else in_pool == 0
+    experiment.prior_flow_use_cache = True
     traced = pyro.poutine.trace(experiment.pyro_model).get_trace(experiment.nominal_design)
     assert torch.isfinite(traced.nodes["magnitudes"]["value"]).all()
     spec = pattern_prior_spec(prior)

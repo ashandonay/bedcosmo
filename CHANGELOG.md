@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.9] - 2026-12-27
+
+### Fixed
+
+- `nmc` draws num_visits' empirical prior fresh from its fitted density (joint spline, ILR flow or KDE). It used to pick
+  outer and inner draws from the 65,536 rows (`prior_pool_size`) that training reuses, so the row that generated the data
+  was also among the inner draws: the NMC bound was no longer an upper bound, the EIG could not exceed 16 bits, and the
+  PCE–NMC bracket closed on a value that was too low. For the DESI8 prior at the nominal design, 10^6 inner draws gave
+  14.0 bits with a 0.05-bit bracket, where 4x10^6 fresh draws put the EIG above 15.9 bits. Empirical num_visits EIGs
+  from `nmc` are not comparable to earlier ones, and their bracket is now wide. Training and eval still use the pool.
+
 ## [0.13.8] - 2026-12-27
 
 ### Added
