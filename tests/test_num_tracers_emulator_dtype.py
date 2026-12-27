@@ -141,7 +141,7 @@ def test_log_likelihoods_match_float64(exp):
 
 
 def test_nmc_bounds_and_design_gradients_match_float64(exp):
-    """What ``nmc --optimize`` climbs: EIG within 1e-3 bits and its gradient within 0.5%."""
+    """What ``nmc --optimize-design`` climbs: EIG within 1e-3 bits and its gradient within 0.5%."""
     torch.manual_seed(1)
     outer, inner = _sample_prior(exp, 100), [_sample_prior(exp, 2000)]
 

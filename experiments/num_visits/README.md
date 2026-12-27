@@ -218,7 +218,7 @@ Photometric uncertainties are derived from a matched-filter signal-to-noise calc
    where `B` is the sum of the other three variances. `F` and `B` are both proportional to `N_visits`, so `SNR` grows as `sqrt(N_visits)` at any brightness.
 5. The magnitude error is `sigma_m = (2.5 / ln 10) / SNR`, so `sigma_m` falls as `1 / sqrt(N_visits)`. It is capped at `mag_err_cap` (default 10 mag, effectively undetectable), which also covers a source with no flux or a band with no visits, and floored at `1e-6`. With `mag_err_cap=None` there is no cap, and those two cases get `sigma_m = 1.1e10`.
 
-The errors are computed in torch on the experiment's device and are differentiable in the visits, which `./submit.sh nmc --optimize` needs. Where the cap binds, the gradient is zero.
+The errors are computed in torch on the experiment's device and are differentiable in the visits, which `./submit.sh nmc --optimize-design` needs. Where the cap binds, the gradient is zero.
 
 ### 3. Generative model (`pyro_model`)
 

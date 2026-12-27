@@ -50,7 +50,7 @@ T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTIO
 spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
 ``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
 
-Design optimization (``--optimize``): projected gradient ascent on the pool-mean PCE bound from the
+Design optimization (``--optimize-design``): projected gradient ascent on the pool-mean PCE bound from the
 pool's best design and well-separated good designs off the lower bounds (``spread_starts``), inside
 design_args' box and sum bounds (``design_region``, ``project_designs``).
 By default (``optimize_designs_stochastic``) every step draws theta and noise afresh, the climb
@@ -578,7 +578,7 @@ def optimize_designs_stochastic(
     return designs, torch.stack(bounds[-2 * window :]).mean(0), converged_at
 
 
-# The swap check at the end of ``--optimize``: the transfers it tries, as fractions of the design's
+# The swap check at the end of ``--optimize-design``: the transfers it tries, as fractions of the design's
 # sum; the gain in bits that sends the climb back up, if it is also 3 standard errors; the gain in bits
 # that the check must rule out, at 3 standard errors, to pass; and how often the climb restarts.
 SWAP_SIZES = (0.02, 0.05, 0.1, 0.2, 0.4)
@@ -654,20 +654,22 @@ def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner,
     }
 
 
-def design_region(design_args, provenance_path, device):
-    """The region ``--optimize`` searches: (lower, upper, sum_lower, sum_upper) from design_args.
+def design_region(design_args, device, provenance_path=None):
+    """The region a design is optimized over: (lower, upper, sum_lower, sum_upper) from design_args.
+
+    ``--optimize-design`` searches it, in ``nmc`` and in ``train``.
 
     ``lower`` and ``upper`` are per-dimension lists or one float for every dimension; a null sum
-    bound is unbounded. A pool's provenance records the bounds it was drawn from, and
-    optimizing over other bounds would compare the optimum against a pool from another region,
-    so the two must agree.
+    bound is unbounded. ``nmc`` passes the pool's provenance, which records the bounds it was
+    drawn from: optimizing over other bounds would compare the optimum against a pool from
+    another region, so the two must agree.
     """
     missing = [
         k for k in ("labels", "lower", "upper", "sum_lower", "sum_upper") if k not in design_args
     ]
     if missing or design_args["upper"] is None:
         raise ValueError(
-            f"--optimize needs labels, lower, upper, sum_lower and sum_upper in design_args "
+            f"Optimizing the design needs labels, lower, upper, sum_lower and sum_upper in design_args "
             f"(missing {missing or ['a value for upper']})"
         )
     k = len(design_args["labels"])
@@ -677,7 +679,7 @@ def design_region(design_args, provenance_path, device):
     )
     sum_lower = -math.inf if design_args["sum_lower"] is None else float(design_args["sum_lower"])
     sum_upper = math.inf if design_args["sum_upper"] is None else float(design_args["sum_upper"])
-    if os.path.exists(provenance_path):
+    if provenance_path is not None and os.path.exists(provenance_path):
         with open(provenance_path) as f:
             pool = json.load(f)["args"]
         for name, ours in (("lower", lower), ("upper", upper)):
@@ -782,7 +784,7 @@ def main():
         help="Leave the nominal design out of the pool (by default it is added, as in eval)",
     )
     parser.add_argument(
-        "--optimize",
+        "--optimize-design",
         action="store_true",
         help="Screen the pool, climb the PCE bound from its best design and well-separated good "
         "designs off the lower bounds, over design_args' lower/upper/sum bounds, and score the "
@@ -870,7 +872,7 @@ def main():
         # inner draws, which caps the EIG at log2(rows) and closes the bracket below the truth.
         experiment.prior_flow_use_cache = False
 
-        # With --optimize the pool only ranks the starts, and the starts are scored again on
+        # With --optimize-design the pool only ranks the starts, and the starts are scored again on
         # fresh draws beside the optimum, so a full-precision pass over the pool is wasted.
         torch.manual_seed(run_args["pyro_seed"])
         pyro.set_rng_seed(run_args["pyro_seed"])
@@ -896,7 +898,7 @@ def main():
                 flush=True,
             )
         pool_n_inner = args.n_inner
-        if args.optimize:
+        if args.optimize_design:
             if args.optimize_n_inner is not None:
                 pool_n_inner = args.optimize_n_inner
             elif args.budget is None:
@@ -937,9 +939,9 @@ def main():
             "optimal_design": designs[best].tolist(),
         }
         optimized = None
-        if args.optimize:
+        if args.optimize_design:
             region = design_region(
-                run_args["design_args"], f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}", device
+                run_args["design_args"], device, f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}"
             )
             picks = spread_starts(designs, eigs_avg, region[0].cpu().numpy(), args.optimize_starts)
             starts = experiment.designs[torch.as_tensor(picks)].to(torch.float64)

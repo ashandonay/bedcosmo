@@ -124,7 +124,7 @@ def test_gradient_flows_through_design(exp):
 
 
 def test_mean_gradient_matches_finite_differences(exp):
-    """``nmc --optimize`` climbs the design through the means' z_eff."""
+    """``nmc --optimize-design`` climbs the design through the means' z_eff."""
     params = {"Om": torch.tensor([[[0.30]], [[0.33]]], dtype=torch.float64),
               "hrdrag": torch.tensor([[[0.98]], [[1.01]]], dtype=torch.float64)}
     design = exp.nominal_design.to(torch.float64).expand(1, 3, -1).clone()

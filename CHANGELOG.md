@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.14.0] - 2026-12-27
+
+### Added
+
+- `train --optimize-design`: trains the designs along with the flow. Each starting design climbs the flow's EIG bound over
+  design_args' region, using the bound's gradient through the simulated data, so no likelihood is evaluated. It needs
+  data that are differentiable in the design and stops with an error otherwise. `--optimize-hold-fraction` (0.2) sets how
+  long the starting designs are kept, `--optimize-lr` (1e-4) how fast they move. The path is logged to MLflow, the run's
+  `designs.npz` follows the designs, and checkpoints hold their state, so resume continues the climb.
+- `eval` of such a run scores the designs its flow ended at and leaves nominal out. Loading one of its earlier
+  checkpoints, trained at other designs, warns.
+
+### Changed
+
+- `nmc --optimize` is now `nmc --optimize-design`, the same flag as in `train`. The old name stops with an error. Its
+  settings (`--optimize-starts`, `--optimize-lr`, ...) keep their names.
+- `nmc.design_region` takes the device before an optional `provenance_path`.
+
 ## [0.13.10] - 2026-12-27
 
 ### Changed

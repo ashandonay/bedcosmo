@@ -532,14 +532,14 @@ def _provenance(tmp_path, **args):
 
 
 def test_design_region_broadcasts_scalar_bounds_and_opens_null_sums(tmp_path):
-    lower, upper, sum_lower, sum_upper = design_region(DESIGN_ARGS, str(tmp_path / "none"), "cpu")
+    lower, upper, sum_lower, sum_upper = design_region(DESIGN_ARGS, "cpu", str(tmp_path / "none"))
     torch.testing.assert_close(lower, LOWER)
     torch.testing.assert_close(upper, UPPER)
     assert (sum_lower, sum_upper) == (1.0, math.inf)
 
 
 def test_design_region_accepts_the_pool_it_was_drawn_from(tmp_path):
-    design_region(DESIGN_ARGS, _provenance(tmp_path, upper=[1.0, 1.0, 1.0]), "cpu")
+    design_region(DESIGN_ARGS, "cpu", _provenance(tmp_path, upper=[1.0, 1.0, 1.0]))
 
 
 @pytest.mark.parametrize(
@@ -547,12 +547,12 @@ def test_design_region_accepts_the_pool_it_was_drawn_from(tmp_path):
 )
 def test_design_region_rejects_bounds_the_pool_was_not_drawn_from(tmp_path, field, value):
     with pytest.raises(ValueError, match="differs from the pool"):
-        design_region(DESIGN_ARGS, _provenance(tmp_path, **{field: value}), "cpu")
+        design_region(DESIGN_ARGS, "cpu", _provenance(tmp_path, **{field: value}))
 
 
 def test_design_region_needs_an_upper_bound(tmp_path):
-    with pytest.raises(ValueError, match="--optimize needs"):
-        design_region({**DESIGN_ARGS, "upper": None}, str(tmp_path / "none"), "cpu")
+    with pytest.raises(ValueError, match="Optimizing the design needs"):
+        design_region({**DESIGN_ARGS, "upper": None}, "cpu", str(tmp_path / "none"))
 
 
 class _AllocationExperiment:
@@ -583,7 +583,7 @@ class _AllocationExperiment:
 
 
 def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
-    """--optimize ranks the pool at --optimize-n-inner and keeps --n-inner for the final scoring."""
+    """--optimize-design ranks the pool at --optimize-n-inner and keeps --n-inner for the final scoring."""
     import mlflow
 
     from bedcosmo import nmc
@@ -615,7 +615,7 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
     monkeypatch.setattr(nmc, "nmc_eig", spy)
     argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id]
     argv += ["--device", "cpu", "--n-outer", "50", "--n-inner", "400", "--chunk-size", "100"]
-    argv += ["--optimize", "--optimize-starts", "2", "--optimize-n-inner", "200"]
+    argv += ["--optimize-design", "--optimize-starts", "2", "--optimize-n-inner", "200"]
     argv += ["--optimize-steps", "2"]
     monkeypatch.setattr("sys.argv", argv)
     monkeypatch.setattr(nmc, "SWAP_MAX_RESTARTS", 0)
@@ -634,7 +634,7 @@ def test_optimize_screens_the_pool_at_optimize_n_inner(tmp_path, monkeypatch):
 
 
 def _optimize_trap(tmp_path, monkeypatch):
-    """``--optimize`` on _TrapExperiment from one start, in a local optimum: eig_data's block."""
+    """``--optimize-design`` on _TrapExperiment from one start, in a local optimum: eig_data's block."""
     import mlflow
 
     from bedcosmo import nmc
@@ -657,7 +657,7 @@ def _optimize_trap(tmp_path, monkeypatch):
 
     monkeypatch.setattr(nmc, "init_experiment", init_experiment)
     argv = ["nmc", "--cosmo-model", "base", "--attach-run-id", run_id, "--device", "cpu"]
-    argv += ["--n-outer", "1000", "--n-inner", "2000", "--chunk-size", "1000", "--optimize"]
+    argv += ["--n-outer", "1000", "--n-inner", "2000", "--chunk-size", "1000", "--optimize-design"]
     argv += ["--optimize-starts", "1", "--optimize-n-outer", "500", "--optimize-n-inner", "2000"]
     monkeypatch.setattr("sys.argv", argv)
     nmc.main()
@@ -776,7 +776,7 @@ def test_budget_chooses_n_outer_and_n_inner(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("method", ["stochastic", "fixed"])
 def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
-    """--budget with --optimize: the pool screen, final scoring and swap check use the pilot's chosen
+    """--budget with --optimize-design: the pool screen, final scoring and swap check use the pilot's chosen
     n_outer and n_inner. So does a fixed climb; a stochastic one takes 2000 x 25000 fresh draws per
     step."""
     import mlflow
@@ -816,7 +816,7 @@ def test_budget_sizes_every_optimize_stage(tmp_path, monkeypatch, method):
     monkeypatch.setattr(nmc, "nmc_eig", spy)
     monkeypatch.setattr(nmc, name, climb_spy)
     argv = ["nmc", "--cosmo-model", "base_omegak_w_wa", "--attach-run-id", run_id, "--device"]
-    argv += ["cpu", "--budget", "2e6", "--optimize", "--optimize-starts", "2"]
+    argv += ["cpu", "--budget", "2e6", "--optimize-design", "--optimize-starts", "2"]
     argv += ["--optimize-steps", "2"]
     if method == "fixed":  # stochastic is the default
         argv += ["--optimize-method", "fixed"]
