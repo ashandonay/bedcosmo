@@ -7,7 +7,8 @@ Locks in:
      block-diagonal, positive-definite covariance.
   3. The 4x4 correlation projection repairs a non-PD block and leaves a PD one alone.
   4. Prior draws stay inside the emulators' Omega_m training domain.
-  5. base_w_wa feeds the sampled (w0, wa), drawn uniform on w0 + wa < 0, to its networks.
+  5. base_w_wa feeds the sampled (w0, wa), drawn uniform on w0 + wa < 0 less the
+     matter_de_equality cut, to its networks.
 
 Needs the shapefit checkpoints under $SCRATCH; skipped when they are absent.
 """
@@ -16,8 +17,10 @@ import os
 import numpy as np
 import pytest
 import torch
+import yaml
 
-from bedcosmo.util import init_experiment
+from bedcosmo.cosmology import matter_outweighs_de_above
+from bedcosmo.util import get_experiment_config_path, init_experiment
 
 _CKPT_DIR = os.path.join(
     os.environ.get("SCRATCH", ""), "tracer-forecast-emulator", "shapefit",
@@ -216,7 +219,6 @@ def test_split_param_pair_handles_underscored_names():
 
 
 @pytest.mark.parametrize("override", [
-    {"likelihood_mode": "scaling"},
     {"vary_z_eff": True},
     {"emulator_sqrtn_ref": "sampled"},
 ])
@@ -303,6 +305,25 @@ def test_desi_covariance_in_emulator_basis(exp):
     assert np.all(cov[4 * i:4 * i + 4, :4 * i] == 0)          # bins are independent
 
 
+def test_scaling_mode_rescales_desi_covariance(exp):
+    from bedcosmo.num_tracers.covariance_fiducials import desi_covariance
+
+    scaling = _make_exp(likelihood_mode="scaling")
+    assert set(scaling._shapefit_emulators) == {"mean"}                # no covariance network is loaded
+    nominal = scaling.nominal_design.double()
+    designs = torch.stack([nominal, nominal * torch.tensor([1.0, 2.0, 1.0, 0.25])]).unsqueeze(0)
+    params = scaling._shapefit_parameters(scaling._SHAPEFIT_FIDUCIAL)
+    mean, cov = scaling.likelihood(params, designs)
+    desi = desi_covariance(exp)
+    np.testing.assert_allclose(cov[0, 0].numpy(), desi, rtol=1e-6)     # DESI's at the nominal design
+    # Variance goes as 1/N: LRG bins halve, QSO quadruples, BGS and ELG2 stay.
+    for tracer_bin, factor in {"BGS": 1.0, "LRG1": 0.5, "LRG2": 0.5, "LRG3": 0.5, "ELG2": 1.0, "QSO": 4.0}.items():
+        s = slice(4 * scaling.shapefit_bins.index(tracer_bin), 4 * scaling.shapefit_bins.index(tracer_bin) + 4)
+        np.testing.assert_allclose(cov[0, 1, s, s].numpy(), factor * desi[s, s], rtol=1e-6)
+    mean_emulator, _ = exp.likelihood(params, designs)
+    assert torch.equal(mean, mean_emulator)
+
+
 def test_shapefit_covariance_fiducials_figure(tmp_path):
     from bedcosmo.num_tracers.covariance_fiducials import main, nominal_covariances
 
@@ -378,3 +399,102 @@ def test_w_wa_likelihood_follows_w0_except_fixed_covariance(exp_w_wa):
     _, cov_fixed = fixed._shapefit_likelihood(n_tracers, params)
     assert torch.equal(cov_fixed[0], cov_fixed[1])
     assert torch.allclose(cov_fixed[0], cov[0])
+
+
+@pytest.mark.parametrize("mode", ["emulator", "scaling"])
+def test_nonpositive_f_sigmar_is_counted_and_warned_once(mode, monkeypatch):
+    import warnings
+
+    exp = _make_exp(likelihood_mode=mode)
+    exp.prediction_stats()  # drop what construction evaluated
+    theta = {n: torch.full((4, 1), v, dtype=torch.float64) for n, v in exp._SHAPEFIT_FIDUCIAL.items()
+             if n in exp.cosmo_params}
+    clean = exp.likelihood(theta, exp.nominal_design)
+    assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.0}
+
+    predict = exp._shapefit_predict
+
+    def broken(quantity, tracer_bin, n_tracers, parameters):
+        y = predict(quantity, tracer_bin, n_tracers, parameters).clone()
+        if quantity == "mean" and tracer_bin == "BGS":
+            y[0, 2] = -0.1
+        if quantity == "mean" and tracer_bin == "QSO":
+            y[0, 2], y[2, 2] = -0.1, float("nan")
+            y[1, 3] = -5.0  # m may be negative
+        return y
+
+    monkeypatch.setattr(exp, "_shapefit_predict", broken)
+    mean, _ = exp.likelihood(theta, exp.nominal_design)
+    assert mean[0, 2] == -0.1 and torch.equal(mean[3], clean[0][3])  # reported, not changed
+    with pytest.warns(RuntimeWarning, match=r"50% of 4 likelihood evaluations \(BGS 25%, QSO 50%\)"):
+        assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.5}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert exp.prediction_stats() == {"frac_f_sigmar_nonpositive": 0.0}  # reset by the read
+        exp.likelihood(theta, exp.nominal_design)
+        assert exp.training_batch_stats(torch.zeros(2, exp.context_dim))["frac_f_sigmar_nonpositive"] == 0.5
+
+
+@pytest.fixture(scope="module")
+def exp_uncut():
+    if not os.path.isdir(_W_WA_DIR):
+        pytest.skip("shapefit dr1/base_w_wa emulator checkpoints not available")
+    with open(get_experiment_config_path("num_tracers", "prior_args_shapefit.yaml")) as f:
+        prior_args = yaml.safe_load(f)
+    del prior_args["constraints"]["matter_de_equality"]
+    return _make_exp(cosmo_model="base_w_wa", prior_args_path=None, prior_args=prior_args)
+
+
+def test_matter_outweighs_de_above_matches_a_redshift_scan():
+    n = 5000
+    g = torch.Generator().manual_seed(0)
+    om = 0.01 + 0.98 * torch.rand(n, generator=g, dtype=torch.float64)
+    w0 = -3 + 4 * torch.rand(n, generator=g, dtype=torch.float64)
+    wa = -3 + 5 * torch.rand(n, generator=g, dtype=torch.float64)
+    keep = w0 + wa < 0
+    om, w0, wa = om[keep], w0[keep], wa[keep]
+    x = torch.linspace(np.log(11.0), np.log(1e7), 20_000, dtype=torch.float64)[:, None]
+    ratio = torch.log((1 - om) / om) + 3 * (w0 + wa) * x - 3 * wa * (1 - torch.exp(-x))
+    scan = (ratio < 0).all(0)
+    assert (matter_outweighs_de_above(10, om, w0, wa) != scan).sum() <= 2  # rows on the edge
+    assert 0.02 < (~scan).double().mean() < 0.2
+
+
+def test_equality_cut_restricts_the_same_prior(exp_w_wa, exp_uncut):
+    import pyro
+    from pyro import poutine
+
+    n = 200_000
+
+    def draw(exp):
+        def model():
+            with pyro.plate("p", n):
+                return exp.sample_parameters((n,))
+        tr = poutine.trace(model).get_trace()
+        tr.compute_log_prob()
+        x = torch.stack([tr.nodes[k]["value"] for k in exp.cosmo_params], -1)
+        return x, sum(tr.nodes[k]["log_prob"] for k in exp.cosmo_params)
+
+    full, _ = draw(exp_uncut)
+    cut, recorded = draw(exp_w_wa)
+    assert exp_w_wa._in_prior_support(cut).all()
+    kept = full[exp_w_wa._in_prior_support(full)]
+    accept = np.exp(exp_w_wa._equality_log_acceptance)
+    assert len(kept) / n == pytest.approx(accept, abs=5 * np.sqrt(accept * (1 - accept) / n))
+    # Rejecting from the uncut prior and sampling the cut one give the same distribution.
+    se = full.std(0) * np.sqrt(1 / n + 1 / len(kept))
+    assert ((cut.mean(0) - kept.mean(0)).abs() < 5 * se).all()
+    assert torch.allclose(cut.std(0), kept.std(0), rtol=0.02)
+    # Recorded density: the uncut density over the acceptance.
+    expected = sum(exp_w_wa.prior[k].log_prob(cut[:, i]) for i, k in enumerate(exp_w_wa.cosmo_params)
+                   if k not in ("w0", "wa"))
+    expected = expected - np.log(15.5) - exp_w_wa._omega_m_log_acceptance - np.log(accept)
+    assert torch.allclose(recorded, expected, atol=1e-4)
+
+
+def test_shipped_prior_sets_the_equality_cut_for_base_w_wa_only(exp, exp_w_wa, exp_uncut):
+    assert exp_w_wa.param_constraints["matter_de_equality"]["bounds"] == {"upper": 10}
+    assert set(exp.param_constraints) == {"omega_m_domain"}
+    # Optional: a prior file without it still loads, uncut.
+    assert set(exp_uncut.param_constraints) == {"omega_m_domain", "high_z_matter_dom"}
+    assert exp_uncut._equality_log_acceptance == exp._equality_log_acceptance == 0.0

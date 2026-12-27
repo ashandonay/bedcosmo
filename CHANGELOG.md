@@ -6,12 +6,144 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
-## [0.10.1] - 2026-12-20
+## [0.13.8] - 2026-12-27
 
 ### Added
 
 - NumVisits downloads versioned DESI4, DESI6, and DESI8 joint-spline priors on first use. Fitted priors in scratch take precedence.
 - The launcher reports when it downloads a prebuilt empirical prior and shows its cache destination.
+
+## [0.13.7] - 2026-12-26
+
+### Changed
+
+- `prior_args_shapefit.yaml` sets the `matter_de_equality` constraint at z = 10, so ShapeFit `base_w_wa` runs that use it
+  draw only cosmologies where matter outweighs dark energy at every z > 10. This removes 2.2% of the prior, where the
+  emulators extrapolate and a few draws could dominate the EIG. New `base_w_wa` EIGs under this prior are not comparable
+  to earlier ones. Existing runs keep the prior saved with them, ShapeFit `base` ignores the constraint and draws the
+  same samples as before, and the tempered ShapeFit priors are unchanged.
+
+## [0.13.6] - 2026-12-25
+
+### Added
+
+- num_tracers: an optional prior constraint for ShapeFit `base_w_wa`, `matter_de_equality`, that keeps only cosmologies
+  where matter outweighs dark energy at every redshift above its `upper` bound. Rejected draws are redrawn jointly in the
+  five parameters it couples, and the prior density is renormalized. It applies only when a `prior_args` file sets it
+  (none does), so existing configs give the same draws.
+- `models.yaml` models can list `optional_constraints`: used when the `prior_args` file defines them, not required.
+
+## [0.13.5] - 2026-12-25
+
+### Changed
+
+- num_tracers' emulator networks run in float32, the dtype they were trained and saved in, instead of bedcosmo's float64
+  default. Inputs are still standardized, outputs decoded and covariances assembled in float64. On an RTX 3090 shared
+  with another job, a theta-dependent likelihood (`emulator_covariance: cosmology`) is 8.7x faster for ShapeFit `base`,
+  5x for ShapeFit `base_w_wa`, 2.5x for BAO `base_omegak_w_wa` and 1.6x for BAO `base`.
+- This applies to training and eval as well as `nmc`, and moves num_tracers emulator-mode results slightly.
+  Log-likelihoods of prior draws change by 2e-6 to 2e-5 bits (median) and by under 0.01 bits for 99.9% of them; `nmc`
+  EIGs on the same draws changed by under 1e-4 bits. In ShapeFit `base_w_wa`, about 1 prior draw in 6000 changes by over
+  0.1 bits, up to thousands: there the `mean` networks are so steep (mostly at w0 + wa just below 0) that the float64
+  networks move as much when their inputs change by 1 part in 10^7.
+
+## [0.13.4] - 2026-12-25
+
+### Added
+
+- num_tracers' ShapeFit analysis reports unphysical mean predictions. `frac_f_sigmar_nonpositive`, the fraction of
+  likelihood evaluations where a mean network gives f_sigmar <= 0 (or NaN) in any tracer bin, is logged during training
+  and by `nmc`, with one warning that gives the fraction for each bin. Predictions and EIGs are unchanged.
+- `BaseExperiment.prediction_stats`: checks an experiment runs on its own predictions. `nmc` saves them in `eig_data`
+  (`prediction_stats`) and logs them to MLflow.
+
+## [0.13.3] - 2026-12-24
+
+### Fixed
+
+- `nmc` works with num_tracers' `vary_z_eff`. `cosmology.D_M_func` repeated its integral for every design, which ran out
+  of GPU memory at the default `--chunk-size` (50 designs, 24 GB), and had no gradient in redshift, which crashed
+  `--optimize`. It now integrates once per set of cosmological parameters and evaluates that at each redshift.
+
+### Changed
+
+- `D_M_func` and `D_V_func` values move by about 3e-7 (relative) for every experiment that uses them, toward the converged
+  integral: merging the requested redshifts into the integration grid had made its spacing uneven, which Simpson's rule
+  does not allow for.
+
+## [0.13.2] - 2026-12-24
+
+### Added
+
+- The num_tracers README documents `vary_z_eff`: what it changes, how far z_eff moves with a bin's tracer count, and what
+  it requires.
+
+### Fixed
+
+- The num_tracers README said the BAO means are identical in both likelihood modes. That holds only with `vary_z_eff` off.
+
+## [0.13.1] - 2026-12-23
+
+### Fixed
+
+- `nmc --optimize`'s swap check no longer passes when the noise is too large to tell. It passes only if every swap's
+  gain plus 3 standard errors is at most 0.01 bits; otherwise, unless a swap is measurably better, `swap_checks` records
+  `passed: false` and the new `inconclusive: true`, and the job warns. In num_tracers BAO `base_omegak_w_wa` runs with
+  `emulator_covariance: cosmology`, a few bad draws gave best swaps like +78 ± 79 bits, recorded as passed.
+
+## [0.13.0] - 2026-12-22
+
+### Added
+
+- `nmc --optimize` ends with a swap check: it moves 2-40% of the design's sum between every two coordinates of the best
+  design and scores the results on shared fresh draws. If one is better (by over 0.001 bits and 3 standard errors), it
+  climbs from there and checks again, up to 5 times. This finds gains that a gradient climb cannot see because a small
+  move loses. `eig_data`'s `optimized` block records the checks in `swap_checks`, and `n_pool_starts`: any swaps climbed
+  from follow the pool's starts in `starts`.
+
+### Changed
+
+- `nmc --optimize` picks its starts, after the pool's best design, from the better half of the designs above every
+  lower bound instead of the better half of the whole pool, so existing commands climb from different starts. Climbs
+  that began with a tracer at its minimum often stayed there: in the num_tracers runs with the 0.11.0 emulators, 9 of
+  26 such starts (BGS, LRG or QSO at its bound) reached the run's best design, against 14 of 14 others.
+
+## [0.12.0] - 2026-12-21
+
+### Added
+
+- **num_tracers ShapeFit `likelihood_mode: scaling`.** Each bin's covariance is DESI DR1's published ShapeFit 4x4 block
+  (in the emulators' q_iso, q_ap, f_σr, m basis) times N_nominal / N, so σ ∝ 1/sqrt(N) as in BAO's scaling mode. The
+  means still come from the `mean` networks; the `covar` networks are not loaded. `analysis: shapefit` previously
+  rejected anything but `emulator`.
+- `NumTracers.desi_shapefit_covariance_blocks()` returns those DESI blocks; `covariance_fiducials.desi_covariance` now
+  uses it.
+
+### Fixed
+
+- `experiments/num_tracers/README.md`: the ShapeFit emulator versions (mean `v3`, covar `v1`) and the emulator-mode
+  sigma ratios at 1.2x nominal, re-measured with 0.11.0's `v1` networks, replace values from earlier networks.
+
+## [0.11.0] - 2026-12-20
+
+### Changed
+
+- **num_tracers emulators → tracer-forecast-emulator 0.7.x `v1`.** Every emulator that predicts a forecast
+  covariance is swapped for the `v1` networks: trained on 20,000-row prior-box sets whose labels take the galaxy
+  bias from DR1's measured clustering (N enters only through shot noise) and, for BAO, hold σ8 at its fiducial
+  value.
+  - BAO `base` fourier: `v3_sigma_hrdrag_scaled` → `v1_sigma_hrdrag_scaled` (also used by the extended models that
+    reuse `base`'s networks).
+  - BAO `base_omegak_w_wa` fourier: `v4_sigma_hrdrag_scaled_cap100` → `v1_sigma_hrdrag_scaled`. These networks
+    carry no σ cap.
+  - Lyα (`base` and `base_omegak_w_wa`): same path, `lya/v1_sigma_hrdrag_scaled`, now holding the new networks.
+  - ShapeFit `base` and `base_w_wa` covar: `v3` → `v1`. ShapeFit `mean` and the BAO `config` networks are
+    unchanged.
+- The previous networks were trained on tempered-prior data with the earlier bias rule; away from DR1's
+  tracer counts they differ from the new labels by tens of percent. Runs that load these emulators now compute
+  different likelihood covariances wherever N_tracers or the cosmology moves away from the fiducial.
+- `tests/test_num_tracers_lya_accounting.py` compares the Lyα network with the fiducial table `lya/v1_absolute`,
+  built from the current Lyα forecast (`v3_absolute` predates it by 0.5% in σ(D_M/r_d)).
 
 ## [0.10.0] - 2026-12-15
 

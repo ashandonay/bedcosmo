@@ -123,6 +123,24 @@ def test_gradient_flows_through_design(exp):
     assert torch.all(torch.isfinite(design.grad)) and torch.any(design.grad != 0)
 
 
+def test_mean_gradient_matches_finite_differences(exp):
+    """``nmc --optimize`` climbs the design through the means' z_eff."""
+    params = {"Om": torch.tensor([[[0.30]], [[0.33]]], dtype=torch.float64),
+              "hrdrag": torch.tensor([[[0.98]], [[1.01]]], dtype=torch.float64)}
+    design = exp.nominal_design.to(torch.float64).expand(1, 3, -1).clone()
+
+    def total(d):
+        return exp._bao_means(params, exp._mean_z_eff(exp.calc_passed(d))).sum()
+
+    x = design.clone().requires_grad_(True)
+    (grad,) = torch.autograd.grad(total(x), x)
+    for k in range(design.shape[-1]):
+        step = torch.zeros_like(design)
+        step[0, 1, k] = 1e-3 * design[0, 1, k]
+        slope = (total(design + step) - total(design - step)) / (2 * step[0, 1, k])
+        assert float(grad[0, 1, k]) == pytest.approx(float(slope), rel=1e-4)
+
+
 def test_requires_emulator_mode():
     if not _has_dataset("dr1"):
         pytest.skip("desi dataset bao_dr1 not available")

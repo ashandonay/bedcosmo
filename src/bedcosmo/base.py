@@ -162,6 +162,14 @@ class BaseExperiment(ABC):
         """
         return {}
 
+    def prediction_stats(self):
+        """Health of the likelihood's predictions since the last call, as {name: float}.
+
+        ``bedcosmo.nmc`` reads it after scoring the designs, saves it in ``eig_data`` and logs
+        each value to MLflow. The default reports none.
+        """
+        return {}
+
     @property
     def _name(self):
         """Experiment name."""

@@ -216,6 +216,7 @@ def test_clamp_metric_is_always_reported_in_emulator_mode(tmp_path, stub):
     path, _, _ = _ckpt(tmp_path, log_n=True, record_box=True)
     stub._emulators = {"QSO": stub._load_emulator(path)}
     stub.likelihood_mode = "emulator"
+    stub.analysis = "bao"
     stub.nominal_design = torch.zeros(4)
     stats = stub.training_batch_stats(torch.zeros(2, 10))
     assert stats["frac_emulator_inputs_clamped"] == 0.0 and "frac_sigma_ceiling" in stats

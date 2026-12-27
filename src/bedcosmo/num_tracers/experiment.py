@@ -42,7 +42,7 @@ from bedcosmo.transform import Bijector
 from bedcosmo.prior_flow import PriorFlow, is_prior_flow_file
 from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior
 from bedcosmo.base import BaseExperiment
-from bedcosmo.cosmology import CosmologyMixin, FIDUCIAL_PARAMS
+from bedcosmo.cosmology import CosmologyMixin, FIDUCIAL_PARAMS, matter_outweighs_de_above
 
 storage_path = os.environ["SCRATCH"] + "/bedcosmo/num_tracers"
 home_dir = os.environ["HOME"]
@@ -234,11 +234,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 "emulator_covariance must be 'cosmology', 'fiducial' or a {parameter: value} "
                 f"dict; got {emulator_covariance!r}.")
         if self.analysis == "shapefit":
-            # ShapeFit has no DESI covariance to rescale and its emulators already
-            # derive z_eff(N) internally, so the BAO-only switches have no meaning here.
-            if likelihood_mode != "emulator":
-                raise ValueError(
-                    f"analysis='shapefit' requires likelihood_mode='emulator'; got {likelihood_mode!r}.")
+            # The ShapeFit emulators already derive z_eff(N) internally, so the BAO-only
+            # switches have no meaning here.
             for name, value in (("vary_z_eff", vary_z_eff), ("apply_desi_syst", apply_desi_syst),
                                 ("emulator_sqrtn_ref", emulator_sqrtn_ref)):
                 if value:
@@ -345,6 +342,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                         f"{self.cosmo_model} emulators.")
         if self.analysis == "shapefit":
             self._omega_m_log_acceptance = self._omega_m_domain_log_acceptance()
+            self._equality_log_acceptance = self._matter_de_equality_log_acceptance()
 
         if isinstance(self.prior_flow, PriorFlow):
             self.prior_flow_metadata["log_acceptance"] = self._prior_flow_log_acceptance()
@@ -671,6 +669,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                         f"Constraint '{constraint}' required by model '{self.cosmo_model}' not found in constraints"
                     )
                 param_constraints[constraint] = constraints[constraint]
+            for constraint in cosmo_models[self.analysis][self.cosmo_model].get("optional_constraints", []):
+                if constraint in constraints:
+                    param_constraints[constraint] = constraints[constraint]
 
         # Create prior for each parameter in the model
         for param_name in model_parameters:
@@ -1212,8 +1213,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         return (set(self.prior) & drawn) - constrained
 
     def training_batch_stats(self, context):
+        stats = self.prediction_stats()
         if self.likelihood_mode != "emulator":
-            return {}
+            return stats
         # A draw outside the emulators' domain gets sigma at _SIGMA_CEILING, so its
         # simulated observations are ~1e8 against in-domain values of at most ~1e3.
         # Such draws are rare, unfamiliar inputs the flow can overflow on (NaN).
@@ -1222,8 +1224,51 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         y = context[..., self.nominal_design.shape[-1]:]
         capped = (y.abs() > 1e-2 * self._SIGMA_CEILING).any(-1)
         # Always present in emulator mode: the trainer averages these over ranks by name.
-        return {"frac_sigma_ceiling": capped.double().mean().item(),
+        return {**stats,
+                "frac_sigma_ceiling": capped.double().mean().item(),
                 "frac_emulator_inputs_clamped": self._input_clamp_stats()}
+
+    def prediction_stats(self):
+        """ShapeFit: ``frac_f_sigmar_nonpositive``, the fraction of likelihood evaluations since
+        the last call where a mean network gave f_sigmar <= 0 (or NaN) in any bin.
+
+        f_sigmar, a growth rate times a fluctuation amplitude, is positive in every cosmology,
+        so such a prediction is an extrapolation, and one draw's can dominate an EIG. The draws
+        are kept: this only reports them, and warns the first time there are any. The counts
+        accumulate on the device (_count_nonpositive_f_sigmar); they are read and reset here.
+        BAO reports nothing.
+        """
+        if self.analysis != "shapefit":
+            return {}
+        counts = self.__dict__.pop("_f_sigmar_counts", None)
+        if counts is None:
+            return {"frac_f_sigmar_nonpositive": 0.0}
+        frac = int(counts["rows"]) / counts["total"]
+        if frac > 0 and not self.__dict__.get("_f_sigmar_warned"):
+            self._f_sigmar_warned = True
+            per_bin = ", ".join(f"{b} {100 * int(n) / counts['total']:.2g}%"
+                                for b, n in zip(self.shapefit_bins, counts["bins"]) if n)
+            import warnings
+            warnings.warn(
+                f"the ShapeFit mean emulators predicted f_sigmar <= 0, which is unphysical, in "
+                f"{100 * frac:.2g}% of {counts['total']} likelihood evaluations ({per_bin}). These draws "
+                "are outside what the networks learned and can dominate the EIG: restrict the "
+                "prior or retrain. Logged as frac_f_sigmar_nonpositive; warned once.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        return {"frac_f_sigmar_nonpositive": frac}
+
+    def _count_nonpositive_f_sigmar(self, mean):
+        """Accumulate, on ``mean``'s device and without a host sync, how many ShapeFit mean
+        vectors (..., 4 * n_bins) have f_sigmar <= 0 or NaN: per bin, and in any bin."""
+        with torch.no_grad():
+            f_sigmar = mean[..., self.shapefit_quantities.index("f_sigmar")::len(self.shapefit_quantities)]
+            bad = ~(f_sigmar.reshape(-1, len(self.shapefit_bins)) > 0)
+            counts = self.__dict__.setdefault("_f_sigmar_counts", {"bins": 0, "rows": 0, "total": 0})
+            counts["bins"] = counts["bins"] + bad.sum(0)
+            counts["rows"] = counts["rows"] + bad.any(-1).sum()
+            counts["total"] += len(bad)
 
     def _input_clamp_stats(self):
         """Fraction of emulator evaluations since the last call whose cosmology input was clipped
@@ -1291,6 +1336,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 # Bounds the derived Omega_m, not the sum of its parameters.
                 inside &= self._omega_m_in_domain(
                     *(samples[..., self.cosmo_params.index(p)] for p in self._OMEGA_M_COUPLED))
+                continue
+            if name == "matter_de_equality":
+                inside &= self._matter_de_equality_in_domain(
+                    {p: samples[..., self.cosmo_params.index(p)] for p in constraint["affected_parameters"]})
                 continue
             total = sum(samples[..., self.cosmo_params.index(p)] for p in constraint["affected_parameters"])
             bounds = constraint["bounds"]
@@ -1461,6 +1510,44 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 accepted += int(self._omega_m_in_domain(**draws).sum())
         return math.log(accepted / (n_chunks * chunk_size))
 
+    def _matter_de_equality_in_domain(self, draws):
+        """Rows where matter outweighs dark energy at every redshift above the constraint's bound."""
+        omega_m = (draws["omega_cdm"] + draws["omega_b"] + self._OMEGA_NU_FID) / draws["h"] ** 2
+        return matter_outweighs_de_above(
+            self.param_constraints["matter_de_equality"]["bounds"]["upper"], omega_m, draws["w0"], draws["wa"])
+
+    def _matter_de_equality_log_acceptance(self, n_samples=10_000_000):
+        """log P(accept) of the matter_de_equality cut, given that the other constraints hold; 0 without it.
+
+        Monte Carlo, seeded under a forked RNG like _omega_m_domain_log_acceptance.
+        """
+        if "matter_de_equality" not in self.param_constraints:
+            return 0.0
+        with torch.random.fork_rng(devices=range(torch.cuda.device_count())):
+            torch.manual_seed(0)
+            inside = self._matter_de_equality_in_domain(self._draw_shapefit_constrained((n_samples,), self.prior))
+        return math.log(int(inside.sum()) / n_samples)
+
+    def _draw_shapefit_constrained(self, shape, prior):
+        """Draws of the parameters under omega_m_domain and high_z_matter_dom, each constraint on its own."""
+        coupled = self._OMEGA_M_COUPLED
+        draws = {name: prior[name].sample(shape) for name in coupled}
+        while True:
+            reject = ~self._omega_m_in_domain(**draws)
+            if not reject.any():
+                break
+            for name in coupled:
+                draws[name] = torch.where(reject, prior[name].sample(shape), draws[name])
+        if "high_z_matter_dom" in self.param_constraints:
+            w0wa_samples = self._w0wa_prior(prior).sample(shape)
+            draws["w0"], draws["wa"] = w0wa_samples[..., 0], w0wa_samples[..., 1]
+        return draws
+
+    def _w0wa_prior(self, prior):
+        return ConstrainedUniform2D(
+            {"w0": prior["w0"], "wa": prior["wa"]},
+            **self.param_constraints["high_z_matter_dom"]["bounds"])
+
     def _sample_shapefit_parameters(self, sample_shape, prior):
         """Draw the omega-basis cosmology, rejecting Omega_m outside the emulator domain.
 
@@ -1472,6 +1559,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         jointly from the prior until every row is inside. Under ``high_z_matter_dom``
         (base_w_wa) the (w0, wa) pair is uniform on w0 + wa < 0, as in the BAO models and
         the emulators' training generator. The other parameters are independent.
+
+        ``matter_de_equality`` (optional, base_w_wa) couples all five: rows where dark energy
+        outweighs matter above its redshift bound are redrawn jointly, so the accepted draws
+        follow the same prior restricted to the rest. Its -log P(accept) also goes on omega_cdm.
 
         Accepted draws have density prior(theta) * 1[in domain] / P(accept). Each coupled
         site records its marginal prior log-density, and omega_cdm also carries
@@ -1485,23 +1576,22 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 "prior would record the wrong truncated density.")
         shape = torch.Size(sample_shape)
         coupled = self._OMEGA_M_COUPLED
-        draws = {name: prior[name].sample(shape) for name in coupled}
-        while True:
-            reject = ~self._omega_m_in_domain(**draws)
-            if not reject.any():
-                break
-            for name in coupled:
-                draws[name] = torch.where(reject, prior[name].sample(shape), draws[name])
+        draws = self._draw_shapefit_constrained(shape, prior)
+        if "matter_de_equality" in self.param_constraints:
+            while True:
+                reject = ~self._matter_de_equality_in_domain(draws)
+                n_reject = int(reject.sum())
+                if n_reject == 0:
+                    break
+                redrawn = self._draw_shapefit_constrained((n_reject,), prior)
+                for name in draws:
+                    draws[name][reject] = redrawn[name]
         log_densities = {name: prior[name].log_prob(draws[name]) for name in coupled}
-        log_densities[coupled[0]] = log_densities[coupled[0]] - self._omega_m_log_acceptance
+        log_densities[coupled[0]] = (
+            log_densities[coupled[0]] - self._omega_m_log_acceptance - self._equality_log_acceptance)
 
         if "high_z_matter_dom" in self.param_constraints:
-            w0wa = ConstrainedUniform2D(
-                {"w0": prior["w0"], "wa": prior["wa"]},
-                **self.param_constraints["high_z_matter_dom"]["bounds"])
-            w0wa_samples = w0wa.sample(shape)
-            draws["w0"], draws["wa"] = w0wa_samples[..., 0], w0wa_samples[..., 1]
-            log_densities["w0"] = -math.log(float(w0wa.areas.sum()))
+            log_densities["w0"] = -math.log(float(self._w0wa_prior(prior).areas.sum()))
             log_densities["wa"] = 0.0
 
         parameters = {}
@@ -1625,7 +1715,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         if ckpt.get("output", "absolute") != "absolute":
             raise ValueError(f"{ckpt_path}: emulator checkpoints must have output='absolute'; "
                              f"got {ckpt.get('output')!r}")
-        model = load_model(ckpt).to(self.device)
+        # load_model builds the network in the default dtype, which bedcosmo sets to float64.
+        # It was trained in its checkpoint's float32: float64 is several times slower on a GPU.
+        dtype = next(iter(ckpt["state_dict"].values())).dtype
+        model = load_model(ckpt).to(device=self.device, dtype=dtype)
         model.requires_grad_(False)
 
         # The trained N_tracers box. Checkpoints that record it (x_train_min /
@@ -1886,7 +1979,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         Returns:
             Tensor of shape (..., n_targets) in physical units (σ ≥ sigma_floor;
             ρ from tanh decode). Target order matches the checkpoint's
-            ``target_names``. Checkpoints trained on scale_data.py-rewritten
+            ``target_names``. The network itself runs in its checkpoint's
+            dtype (float32); the inputs are standardized and the outputs
+            decoded in float64, which is also the dtype returned.
+            Checkpoints trained on scale_data.py-rewritten
             labels are unscaled here via ``decode_and_unscale``. N_tracers below
             a recorded training floor is evaluated at the floor (see
             ``_load_emulator``), so a class with no fibers is finite under a
@@ -1899,21 +1995,19 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         """
         from tracer_forecast_emulator.util import decode_and_unscale, standardize_emulator_inputs
 
-        model_dtype = next(emu["model"].parameters()).dtype
-        x = emulator_input.to(model_dtype)
+        x = emulator_input.to(torch.float64)
         if emu.get("n_floor") is not None:
             i = emu["n_index"]
             x = torch.cat([x[..., :i], x[..., i:i + 1].clamp(min=emu["n_floor"]),
                            x[..., i + 1:]], dim=-1)
         x_net = x
         if emu.get("theta_lo") is not None:
-            lo, hi = emu["theta_lo"].to(model_dtype), emu["theta_hi"].to(model_dtype)
+            lo, hi = emu["theta_lo"].to(torch.float64), emu["theta_hi"].to(torch.float64)
             self._count_input_clamps(emu, x, lo, hi)
             x_net = torch.clamp(x, min=lo, max=hi)
-        y_mu = emu["y_mu"].to(model_dtype)
-        y_sigma = emu["y_sigma"].to(model_dtype)
         x_norm = standardize_emulator_inputs(x_net, emu)
-        y_norm = emu["model"](x_norm)
+        model_dtype = next(emu["model"].parameters()).dtype
+        y_norm = emu["model"](x_norm.to(model_dtype)).to(torch.float64)
         # Numerical guard on non-detection / out-of-domain extrapolation: cap
         # sigma to a finite ceiling (inf/nan -> ceiling; encodes "no info") and
         # pull rho strictly inside (-1, 1) so the assembled covariance is always
@@ -1923,8 +2017,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         # AFTER unscaling so they keep physical units (see _SIGMA_CEILING).
         y = decode_and_unscale(
             y_norm,
-            y_mu,
-            y_sigma,
+            emu["y_mu"].to(torch.float64),
+            emu["y_sigma"].to(torch.float64),
             emu["target_names"],
             log_normalize=emu["log_normalize"],
             y_linthresh=emu["y_linthresh"],
@@ -2252,7 +2346,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         def _to_broadcastable(value):
             if not isinstance(value, torch.Tensor):
                 value = torch.tensor(value, device=self.device, dtype=torch.float64)
-            return torch.broadcast_to(value.to(torch.float32), batch_shape)
+            return torch.broadcast_to(value.to(torch.float64), batch_shape)
 
         def _build_emulator_input(tracer_bin):
             # Build emulator inputs in the exact feature order expected by the
@@ -2288,8 +2382,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         def _predict_sigmas(tracer_bin):
             """Return dict {target_name: tensor} of emulator sigma predictions."""
             emu_input = _build_emulator_input(tracer_bin)
-            pred = self._emulator_predict(
-                self._emulators[tracer_bin], emu_input).to(torch.float64)
+            pred = self._emulator_predict(self._emulators[tracer_bin], emu_input)
             return {
                 name: pred[..., k]
                 for k, name in enumerate(self._emulators[tracer_bin]["target_names"])
@@ -2603,7 +2696,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         self._shapefit_n_offset = offset * self.nominal_total_obs
 
         self._shapefit_emulators = {}
-        for quantity in self._SHAPEFIT_QUANTITIES:
+        for quantity in self._SHAPEFIT_QUANTITIES if self.likelihood_mode == "emulator" else ("mean",):
             if emu_dir is not None and os.path.isdir(emu_dir):
                 paths = {tb: os.path.join(emu_dir, quantity, f"{tb}.pt") for tb in self.shapefit_bins}
             else:
@@ -2613,8 +2706,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             if missing or set(paths) != set(self.shapefit_bins):
                 raise ValueError(
                     f"shapefit {quantity} emulators must cover exactly {self.shapefit_bins} "
-                    f"(no null fallback: there is no DESI ShapeFit covariance to fall back to); "
-                    f"got {paths}.")
+                    f"(no null fallback); got {paths}.")
             self._shapefit_emulators[quantity] = {
                 tb: self._load_emulator(paths[tb]) for tb in self.shapefit_bins}
 
@@ -2626,12 +2718,13 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             f"rho_{names[i]}_{names[j]}"
             for i in range(len(names)) for j in range(i + 1, len(names))]
         for tracer_bin in self.shapefit_bins:
-            got_mean = self._shapefit_emulators["mean"][tracer_bin]["target_names"]
-            got_covar = self._shapefit_emulators["covar"][tracer_bin]["target_names"]
-            if got_mean != names or got_covar != covar_names:
-                raise ValueError(
-                    f"[{tracer_bin}] shapefit emulator targets mean={got_mean}, covar={got_covar}; "
-                    f"expected mean={names}, covar={covar_names}.")
+            for quantity, expected in (("mean", names), ("covar", covar_names)):
+                if quantity not in self._shapefit_emulators:
+                    continue
+                got = self._shapefit_emulators[quantity][tracer_bin]["target_names"]
+                if got != expected:
+                    raise ValueError(
+                        f"[{tracer_bin}] shapefit {quantity} emulator targets {got}; expected {expected}.")
 
         if self.global_rank == 0:
             self._print_emulator_summary({
@@ -2648,6 +2741,11 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             self._shapefit_predict("mean", tb, n_nominal[..., i], self._shapefit_parameters(self._SHAPEFIT_FIDUCIAL))
             for i, tb in enumerate(self.shapefit_bins)], dim=-1)[0].reshape(len(self.shapefit_bins), -1)
         self.central_val = self._desi_shapefit_data_vector(fiducial_mean[:, names.index("f_sigmar")])
+        if self.likelihood_mode == "scaling":
+            # DESI's published 4x4 block per bin, (n_bins, 4, 4), and the counts it was measured at.
+            self._shapefit_ref_blocks = torch.tensor(
+                self.desi_shapefit_covariance_blocks(), device=self.device, dtype=torch.float64)
+            self._shapefit_n_nominal = n_nominal[0]
 
     def _desi_shapefit_data_vector(self, f_sigmar_fid):
         """DESI DR1's measured ShapeFit-alone data vector in the emulators' basis, (24,).
@@ -2667,6 +2765,24 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             rows.append(self.desi_shapefit_to_targets(
                 measured, desi_reference.published_fiducial(tracer_bin), float(f_sigmar_fid[i])))
         return torch.tensor(np.concatenate(rows), device=self.device, dtype=torch.float64)
+
+    def desi_shapefit_covariance_blocks(self):
+        """DESI DR1's published 4x4 covariance per bin in the emulators' basis, (n_bins, 4, 4).
+
+        ``desi_shapefit_to_targets`` rescales each of DESI's (D_V/r_d, D_H/D_M, f sigma_s8, m)
+        and keeps m, so the covariance transforms by that diagonal Jacobian. f_sigmar's factor
+        (our fiducial f_sigmar over Table 11's f sigma_s8) is central / measured.
+        """
+        from tracer_forecast_emulator.shapefit import desi_reference
+
+        central = self.central_val.cpu().numpy().reshape(len(self.shapefit_bins), -1)
+        blocks = []
+        for b, tracer_bin in enumerate(self.shapefit_bins):
+            _, measured, cov = desi_reference.datavector(tracer_bin)
+            fid = desi_reference.published_fiducial(tracer_bin)
+            jac = np.array([1 / fid["DV_over_rd"], 1 / fid["DH_over_DM"], central[b, 2] / measured[2], 1.0])
+            blocks.append(cov * np.outer(jac, jac))
+        return np.stack(blocks)
 
     @staticmethod
     def desi_shapefit_to_targets(measured, fiducial, f_sigmar_fid):
@@ -2716,7 +2832,7 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 f"'{self.cosmo_model}' does not sample (have {sorted(features)}).")
         x = torch.stack(torch.broadcast_tensors(
             *[features[p].to(torch.float64) for p in emu["param_names"]]), dim=-1)
-        return self._emulator_predict(emu, x).to(torch.float64)
+        return self._emulator_predict(emu, x)
 
     def _shapefit_cov_block(self, sigma, rho):
         """4x4 covariance from sigma (..., 4) and the row-major upper-triangle rho (..., 6).
@@ -2752,7 +2868,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
 
         Per bin, the mean emulator gives [qiso, qap, f_sigmar, m] at the bin's N_tracers and
         the sampled cosmology, and the covar emulator its 4x4 covariance at the same N and
-        the cosmology ``emulator_covariance`` selects.
+        the cosmology ``emulator_covariance`` selects. Under ``likelihood_mode="scaling"`` the
+        block is DESI's published one times N_nominal / N instead (sigma ~ 1/sqrt(N)).
         Bins are independent (distinct redshift slices), so off-diagonal blocks are zero.
         """
         n_q = len(self.shapefit_quantities)
@@ -2762,9 +2879,14 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         for i, tracer_bin in enumerate(self.shapefit_bins):
             n = n_tracers[..., i]
             means.append(self._shapefit_predict("mean", tracer_bin, n, parameters))
+            if self.likelihood_mode == "scaling":
+                blocks.append(self._shapefit_ref_blocks[i]
+                              * (self._shapefit_n_nominal[i] / n)[..., None, None])
+                continue
             pred = self._shapefit_predict("covar", tracer_bin, n, cov_parameters)
             blocks.append(self._shapefit_cov_block(pred[..., :n_q], pred[..., n_q:]))
         mean = torch.cat(means, dim=-1)
+        self._count_nonpositive_f_sigmar(mean)
         # At a fixed covariance cosmology the blocks carry only the design's batch axes.
         cov_batch = torch.broadcast_shapes(*(block.shape[:-2] for block in blocks))
         covariance = torch.zeros(

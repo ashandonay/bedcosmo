@@ -158,6 +158,15 @@ Each entry under `parameters` defines a `distribution` (type + bounds), optional
 
 - `valid_densities` — `Om + Ok` within `[0, 1]`
 - `high_z_matter_dom` — `w0 + wa <= 0`
+- `matter_de_equality` (optional, ShapeFit `base_w_wa`) — matter outweighs dark energy at every redshift above `upper`. `w0 + wa < 0` alone only guarantees this at infinite redshift: with Ω_m = 0.315, `w0 = 0.9, wa = -1.12` is dark-energy dominated up to z ≈ 520. Many cosmologies like that have no ShapeFit forecast to train on (the no-wiggle spectrum fails), so the emulators extrapolate there and can predict f_σr ≤ 0. The cut does not bound the ratio itself: at w0 + wa ≈ 0 and high Ω_m, dark energy can stay a large, constant fraction of matter without exceeding it, and a few negative predictions remain. EIGs under it are conditional on it. `prior_args_shapefit.yaml` sets it, at z = 10; the tempered ShapeFit prior does not. A model that does not list it in `models.yaml`, such as ShapeFit `base`, ignores it without a warning. To run without it, use a copy of the file that leaves out
+
+  ```yaml
+  constraints:
+    matter_de_equality:
+      affected_parameters: ["omega_cdm", "omega_b", "h", "w0", "wa"]
+      bounds:
+        upper: 10
+  ```
 
 | File | Use |
 |------|-----|
@@ -165,10 +174,10 @@ Each entry under `parameters` defines a `distribution` (type + bounds), optional
 | `prior_args_hrdrag_realistic.yaml` | `prior_args_hrdrag.yaml` with `Om` in [0.2, 0.45] and H₀r_d in [8000, 12000] km/s: a generous box around Planck and DESI DR1 that stays inside the BAO emulators' training domain |
 | `prior_args.yaml` | Base prior set |
 | `prior_args_small.yaml` | Narrowed ranges for fast tests |
-| `prior_args_shapefit.yaml` | `analysis: shapefit`; omega-basis cosmology (and `w0`, `wa` for `base_w_wa`) matching the emulators' training box, plus the `omega_m_domain` and `high_z_matter_dom` constraints |
+| `prior_args_shapefit.yaml` | `analysis: shapefit`; omega-basis cosmology (and `w0`, `wa` for `base_w_wa`) matching the emulators' training box, plus the `omega_m_domain` constraint and, for `base_w_wa`, `high_z_matter_dom` and `matter_de_equality` |
 | `prior_args_posterior*.yaml` | Posterior-informed priors, per model/dataset |
 | `prior_args_dr1_tempered_<model>.yaml` | `prior_args_hrdrag.yaml`'s box and constraints plus a `PriorFlow` fit to the tempered DESI DR1 BAO posterior (see below), one per BAO model |
-| `prior_args_dr1_tempered_shapefit_<model>.yaml` | `prior_args_shapefit.yaml`'s box and constraints plus a `PriorFlow` fit to the tempered DESI DR1 ShapeFit-alone posterior (see below), for `base` and `base_w_wa` |
+| `prior_args_dr1_tempered_shapefit_<model>.yaml` | `prior_args_shapefit.yaml`'s box and constraints, without `matter_de_equality`, plus a `PriorFlow` fit to the tempered DESI DR1 ShapeFit-alone posterior (see below), for `base` and `base_w_wa` |
 
 ### Flow priors (`prior_flow_path`)
 
@@ -214,7 +223,7 @@ Validation of the flows the YAMLs point at:
 
 ### Tempered DESI DR1 ShapeFit posterior (`shapefit_prior.py`)
 
-`python -m bedcosmo.num_tracers.prior --analysis shapefit --surrogate <surrogate>.pt ...` samples `π_box(θ) · L_SF(θ)^(1/T)` over a `models.yaml["shapefit"]` model. `π_box` is `prior_args_shapefit.yaml`'s box, Gaussian `omega_b` and `n_s`, and constraints. `L_SF` is the Gaussian likelihood of DESI 2024 V's ShapeFit-alone compressed fits (Appendix A): per tracer, (D_V/r_d, D_H/D_M, fσ_s8, m) at DESI's z_eff, with the six tracers independent. The theory is tracer-forecast-emulator's `shapefit.dr1_likelihood`, the ShapeFit mean labels' own extractor (tracer-forecast-emulator 0.4.1 or later). One evaluation is a CLASS run, so the chain runs on an MLP surrogate of it. `shapefit_prior.py` draws design cosmologies (`design`), fits the surrogate to tracer-forecast-emulator's exact evaluations of them (`fit`), and checks the finished chain by importance-reweighting rows with exact evaluations (`reweight`). Its module docstring gives the full workflow. `fit_prior_flow.py` then fits the flow as for BAO.
+`python -m bedcosmo.num_tracers.prior --analysis shapefit --surrogate <surrogate>.pt ...` samples `π_box(θ) · L_SF(θ)^(1/T)` over a `models.yaml["shapefit"]` model. `π_box` is `prior_args_shapefit.yaml`'s box, Gaussian `omega_b` and `n_s`, and constraints (the shipped `base_w_wa` flow was fit before that file set `matter_de_equality`). `L_SF` is the Gaussian likelihood of DESI 2024 V's ShapeFit-alone compressed fits (Appendix A): per tracer, (D_V/r_d, D_H/D_M, fσ_s8, m) at DESI's z_eff, with the six tracers independent. The theory is tracer-forecast-emulator's `shapefit.dr1_likelihood`, the ShapeFit mean labels' own extractor (tracer-forecast-emulator 0.4.1 or later). One evaluation is a CLASS run, so the chain runs on an MLP surrogate of it. `shapefit_prior.py` draws design cosmologies (`design`), fits the surrogate to tracer-forecast-emulator's exact evaluations of them (`fit`), and checks the finished chain by importance-reweighting rows with exact evaluations (`reweight`). Its module docstring gives the full workflow. `fit_prior_flow.py` then fits the flow as for BAO.
 
 The `prior_args_dr1_tempered_shapefit_<model>.yaml` files point at flows in `$SCRATCH/bedcosmo/num_tracers/priors/dr1_tempered_shapefit/`. ShapeFit alone constrains fσ_s8 rather than A_s, so `ln10A_s` spans most of its box at either T, and `omega_b` and `n_s` stay at their Gaussian priors.
 
@@ -225,7 +234,7 @@ The `prior_args_dr1_tempered_shapefit_<model>.yaml` files point at flows in `$SC
 
 ## Likelihood Model
 
-`pyro_model` samples parameters from the prior, computes BAO means, and draws features from a multivariate normal. Means are identical in both modes — `D_H/rd`, `D_M/rd`, `D_V/rd` at each bin's effective redshift. The modes differ only in the **covariance**:
+`pyro_model` samples parameters from the prior, computes BAO means, and draws features from a multivariate normal. The means are `D_H/rd`, `D_M/rd`, `D_V/rd` at each bin's effective redshift, which is DESI's published `z` in `desi_data.csv` for every design unless [`vary_z_eff`](#vary_z_eff) is on (emulator mode only). With it off, the modes differ only in the **covariance**:
 
 ### `likelihood_mode: scaling`
 
@@ -243,7 +252,7 @@ The reference covariance is `ref_cov` (default `desi_cov.npy`): the published DE
 
 ### `likelihood_mode: emulator`
 
-`_build_emulator_covariance` evaluates per-bin neural emulators (checkpoints in `emulators.yaml`) on the passed tracer counts and the cosmology `emulator_covariance` selects, giving a learned BAO forecast rather than an idealization. Dense bins saturate well short of `1/sqrt(N)`: at 1.2x nominal the measured sigma ratios are BGS 0.955, LRG1 0.966, LRG2 0.961, LRG3_ELG1 0.944, ELG2 0.906, QSO 0.895, versus `1/sqrt(1.2) = 0.913`. This mode never calls `sigma_scaling_factor`.
+`_build_emulator_covariance` evaluates per-bin neural emulators (checkpoints in `emulators.yaml`) on the passed tracer counts and the cosmology `emulator_covariance` selects, giving a learned BAO forecast rather than an idealization. It departs from `1/sqrt(N)` both ways. Scaling every class to 1.2x nominal with `base`'s fourier networks at the fiducial cosmology gives sigma ratios (D_M, D_H; D_V for BGS and QSO) of BGS 0.934, LRG1 0.933/0.945, LRG2 0.927/0.940, LRG3_ELG1 0.915/0.929, ELG2 0.866/0.879, QSO 0.848 and Lya QSO 0.860/0.881, versus `1/sqrt(1.2) = 0.913`. The dense BGS and LRG bins improve more slowly, because sample variance limits them, and the sparse ELG2, QSO and Lya QSO bins faster, because there shot noise dominates and the effective volume grows as N^2. This mode never calls `sigma_scaling_factor`.
 
 **`emulator_covariance`** (`cosmology` | `fiducial` | a `{parameter: value}` dict; `train_args.yaml` sets `fiducial`) applies to both analyses:
 
@@ -267,7 +276,7 @@ The reference covariance is `ref_cov` (default `desi_cov.npy`): the published DE
 | `cosmology` | C_cos(θ, d) | cosmology's mean | yes |
 | `scaled` | C_cos(θ, d) · e^(−2Δ(d)/n) | fiducial | yes |
 
-matched − fiducial is the volume piece and cosmology − matched the θ-dependence piece; `scaled` gives the same split in the other order. The `.npz` holds `{run}_lower`/`{run}_upper` per outer draw (bits), `offset_bits` and `designs`. Flags: `--runs` (a subset), `--n-outer`, `--n-inner`, `--chunk-size`, `--seed`, `--exclude-nominal`, `--device` (as for `nmc`). The two θ-dependent runs dominate the cost: on the dr1 simplex121 pool at the defaults each took about 45 min on one RTX 3090. There (base_omegak_w_wa, tempered T=2 prior) the 1.85-bit gain split into volume 0.84 + θ-dependence 1.01 bits (0.74 + 1.11 in the other order). The θ-dependence piece followed the QSO fraction (1.23 bits at QSO 0, 0.69 at 0.99), and the volume piece carried the penalty of LRG at its floor.
+matched − fiducial is the volume piece and cosmology − matched the θ-dependence piece; `scaled` gives the same split in the other order. The `.npz` holds `{run}_lower`/`{run}_upper` per outer draw (bits), `offset_bits` and `designs`. Flags: `--runs` (a subset), `--n-outer`, `--n-inner`, `--chunk-size`, `--seed`, `--exclude-nominal`, `--device` (as for `nmc`). The two θ-dependent runs dominate the cost: on the dr1 simplex121 pool at the defaults each took about 45 min on one RTX 3090 (before 0.13.5, with the networks in float64). There (base_omegak_w_wa, tempered T=2 prior) the 1.85-bit gain split into volume 0.84 + θ-dependence 1.01 bits (0.74 + 1.11 in the other order). The θ-dependence piece followed the QSO fraction (1.23 bits at QSO 0, 0.69 at 0.99), and the volume piece carried the penalty of LRG at its floor.
 
 Emulator bins map to data rows as `BGS, LRG1, LRG2, LRG3_ELG1 -> "LRG3+ELG1", ELG2, QSO, Lya_QSO`. A `null` checkpoint falls back to the nominal covariance, rescaled for Lya QSO under `lya_accounting: qso_coupled`.
 
@@ -276,6 +285,25 @@ Each network covers the N_tracers box it was trained on (`x_train_min`/`x_train_
 `emulators.yaml` is keyed `<analysis>: <dataset>: <cosmo_model>: <quantity>: <tracer_bin>`, mirroring `$SCRATCH/tracer-forecast-emulator/{analysis}/models/{dataset}/{cosmo_model}/` (tracer-forecast-emulator's `util.data_root`). For bao, `<quantity>` is the forecast space (`config` | `fourier`) and `emulator_space` picks one per run. At submission the checkpoints are copied into the run's `artifacts/emulators/<tracer_bin>.pt`.
 
 The extended BAO models (`base_omegak`, `base_w`, `base_w_wa`, `base_omegak_w_wa`) point at `base`'s checkpoints (`../base/...`; relative paths are normalised, so no `models/dr1/<cosmo_model>/` directory has to exist). Those take `(N_tracers, Om, hrdrag)`, which is exact under `fiducial`: the covariance is fixed at flat ΛCDM, as DESI fixes its BAO covariance whatever model it fits, and `Ok`, `w0` and `wa` only enter the mean. A dict may move `Om` and `hrdrag`. `cosmology` needs emulators trained on the extended model and is refused until those exist.
+
+### `vary_z_eff`
+
+`vary_z_eff: true` (or `--vary-z-eff`; default `false`) evaluates each bin's BAO mean at the effective redshift of the design's passed `N_tracers` instead of the fixed `z` in `desi_data.csv`. The emulators' sigmas are defined at z_eff(N), so the mean and covariance then describe the same redshift. z_eff follows from the tracer counts; it is not a design variable.
+
+`_mean_z_eff` gets it from tracer-forecast-emulator's `util.effective_redshift` (DESI 2024 III Eq. 2.1): the n(z) slices weighted by the squared FKP-weighted density, whose weights change with N. It is computed in the fiducial frame, so it does not depend on the sampled cosmology. At the nominal design it is within 0.13% of DESI's published values. z_eff when a bin's DR1 count is scaled by 0.25, 1 and 4:
+
+| Bin | 0.25x | 1x | 4x |
+|---|---|---|---|
+| BGS | 0.2931 | 0.2954 | 0.2968 |
+| LRG1 | 0.5098 | 0.5096 | 0.5094 |
+| LRG2 | 0.7062 | 0.7059 | 0.7057 |
+| LRG3+ELG1 | 0.9169 | 0.9293 | 0.9371 |
+| ELG2 | 1.3040 | 1.3167 | 1.3353 |
+| QSO | 1.4891 | 1.4904 | 1.4938 |
+
+- **Requires** `analysis: bao`, `likelihood_mode: emulator` and `dataset: dr1`; NumTracers raises otherwise. Scaling mode's sigmas are DESI's own, measured at DESI's `z`; tracer-forecast-emulator has n(z) tables for DR1 only; and the ShapeFit `mean` networks already include z_eff(N).
+- **Lya QSO** keeps its fixed `z`, because it has no n(z) tables.
+- **`nmc`** works as with fixed `z`, `--optimize` included: the distance integral is done once per prior draw and evaluated at each design's z_eff, and the design gradient includes z_eff(N).
 
 ## ShapeFit analysis (`analysis: shapefit`)
 
@@ -286,14 +314,16 @@ The data vector is DESI's ShapeFit compression per tracer bin, `y = [qiso, qap, 
 | `mean`  | `qiso, qap, f_sigmar, m` | Likelihood mean. It depends on `N_tracers` because z_eff(N) moves the compressed parameters. |
 | `covar` | 4 `sigma_*` and 6 `rho_*` | That bin's 4x4 covariance block. |
 
-Both are listed under `shapefit: <dataset>: <cosmo_model>: {mean, covar}` in `emulators.yaml` (`dr1/base`: mean and covar `v5`; `dr1/base_w_wa`: mean and covar `v1`). All of them cover tracer-forecast-emulator's full design N box, and the covar networks take log N as their input. Every bin needs both checkpoints, because there is no DESI covariance to fall back to. They are snapshotted to `artifacts/emulators/{mean,covar}/<tracer_bin>.pt`.
+Both are listed under `shapefit: <dataset>: <cosmo_model>: {mean, covar}` in `emulators.yaml` (`dr1/base` and `dr1/base_w_wa`: mean `v3`, covar `v1`). All of them cover tracer-forecast-emulator's full design N box, and the covar networks take log N as their input. Under `likelihood_mode: emulator` every bin needs both checkpoints (there is no null fallback); under `scaling` only the `mean` networks are loaded. They are snapshotted to `artifacts/emulators/{mean,covar}/<tracer_bin>.pt`.
 
 - **Tracer bins** come from tracer-forecast-emulator's `tracers_for("shapefit")`. The 0.8–1.1 bin is **LRG3 only**, not BAO's LRG3+ELG1, because ELG1 is excluded from DESI's full-shape analysis. A bin's passed `N_tracers` sums its `components` in `desi_tracers.csv` (design class fraction × observed share × efficiency × nominal total), as tracer-forecast-emulator's `util.ntracers` does. At the nominal design it reproduces `util.ntracers` exactly (LRG3: 859,822).
 - **Covariance** is block-diagonal across bins. The six `rho` are predicted independently, so each 4x4 correlation is projected to its nearest positive-definite matrix by flooring the eigenvalues at 1e-6 and restoring the unit diagonal. Blocks that are already positive-definite are used as predicted.
-- **Prior** (`prior_args_shapefit.yaml`) follows the emulators' training box, except ω_b, which is N(0.021976, 0.000534): the Schöneberg 2024 BBN (ω_b, N_eff) Gaussian conditioned on N_eff = 3.044, as DESI's DR1 full-shape chains apply it (the emulators were trained on N(0.02218, 0.00055), 0.37σ away). The `omega_m_domain` constraint redraws samples until `(omega_cdm + omega_b + omega_nu)/h^2` lies in [0.01, 0.99], the emulators' domain. Under `base_w_wa`, w0 ∈ [−3, 1] and wa ∈ [−3, 2] are drawn uniform on w0 + wa < 0 (`high_z_matter_dom`), the box and cut the emulators were trained on. Nuisance parameters are marginalized inside the emulators, so they are not sampled.
+- **Prior** (`prior_args_shapefit.yaml`) follows the emulators' training box, except ω_b, which is N(0.021976, 0.000534): the Schöneberg 2024 BBN (ω_b, N_eff) Gaussian conditioned on N_eff = 3.044, as DESI's DR1 full-shape chains apply it (the emulators were trained on N(0.02218, 0.00055), 0.37σ away). The `omega_m_domain` constraint redraws samples until `(omega_cdm + omega_b + omega_nu)/h^2` lies in [0.01, 0.99], the emulators' domain. Under `base_w_wa`, w0 ∈ [−3, 1] and wa ∈ [−3, 2] are drawn uniform on w0 + wa < 0 (`high_z_matter_dom`), the box and cut the emulators were trained on, and `matter_de_equality` then removes the 2.2% of those draws where dark energy outweighs matter at some z > 10. Nuisance parameters are marginalized inside the emulators, so they are not sampled.
+- **`likelihood_mode`**: `emulator` (default) takes each bin's 4x4 block from its covar network. `scaling` takes DESI DR1's published ShapeFit block instead (DESI 2024 V, via `desi_reference`, converted to the emulators' basis as for the nominal data below) and multiplies it by `N_nominal / N` for the design's passed count, so every σ goes as 1/sqrt(N) and the correlations stay DESI's. It is the ShapeFit counterpart of BAO's scaling mode; the means still come from the `mean` networks, so they move with z_eff(N) as in emulator mode.
 - **`emulator_covariance`** chooses the cosmology the covar emulators see, as for BAO (see `likelihood_mode: emulator` above). With `fiducial`, every design's covariance is the covar emulators at the DESI template fiducial (w0 = −1, wa = 0 for `base_w_wa`) and that design's N_tracers; a dict moves that point.
+- **Unphysical predictions**: f_σr is positive in every cosmology, but a mean network can predict f_σr ≤ 0 where it extrapolates, and one such draw can dominate an EIG. `frac_f_sigmar_nonpositive` is the fraction of likelihood evaluations where any bin does. Training logs it beside the loss, and `nmc` after it scores the design pool (MLflow and `eig_data`'s `prediction_stats`). The first time it is above 0, a warning in the job log gives the fraction for each bin. The draws are kept.
 - **Nominal data** (`central_val`, the flow's nominal context) is DESI DR1's measured ShapeFit-alone data vector (DESI 2024 V App. A, via tracer-forecast-emulator's `desi_reference`), as BAO uses DESI's measured distances. Each tracer's (D_V/r_d, D_H/D_M, fσ_s8, m+n) becomes (q_iso, q_ap, f_σr, m): distance ratios over their Table 11 fiducials, fσ_s8 as a fraction of the fiducial (the mean emulator's f_σr labels are in DESI's own m-dependent convention, so no m-correction applies), and m directly. It affects posterior plots, not EIG.
-- **Not applicable**: `likelihood_mode` must be `emulator`. `vary_z_eff`, `apply_desi_syst` and `emulator_sqrtn_ref` are rejected, and `emulator_space`, `include_D_M` and `include_D_V` are unused.
+- **Not applicable**: `vary_z_eff`, `apply_desi_syst` and `emulator_sqrtn_ref` are rejected, and `emulator_space`, `include_D_M` and `include_D_V` are unused.
 - **DESI reference posterior**: `load_nominal_samples` reads DESI's DR1 ShapeFit-alone chain (`desi-shapefit-all-nolya` with the BBN and ns10 priors, the same tracers and priors as this forecast) from `~/data/desi/shapefit_dr1/mcmc_samples/base.npy`, converted from the public DR1 full-shape VAC as recorded in `PROVENANCE.md` beside it. It is DESI's posterior for the real data, so it is centred on the measured cosmology, not the fiducial.
 
 ## Cosmology Models (`models.yaml`)
