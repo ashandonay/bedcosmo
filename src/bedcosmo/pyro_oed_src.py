@@ -715,8 +715,12 @@ class LikelihoodDataset(Dataset):
 
     @profile_method
     def _sample_from_model(self, expanded_design):
-        """Sample from the pyro model and return trace, y_dict, theta_dict."""
-        with torch.no_grad():
+        """Sample from the pyro model and return trace, y_dict, theta_dict.
+
+        Designs that require grad (``--optimize-design``) stay in the graph: Pyro draws the
+        Gaussian data as mean + L eps, so y is differentiable in them.
+        """
+        with torch.set_grad_enabled(self.designs.requires_grad):
             trace = poutine.trace(self.experiment.pyro_model).get_trace(expanded_design)
             y_dict = {l: trace.nodes[l]["value"] for l in self.experiment.observation_labels}
             theta_dict = {l: trace.nodes[l]["value"] for l in self.experiment.cosmo_params}
@@ -906,8 +910,10 @@ class LikelihoodDataset(Dataset):
             dim=-1,
         )
 
+        # The flow's own design input is held constant. For a converged flow its gradient,
+        # E[d log q(theta | y, d) / dd], is zero, so the design's EIG gradient comes through y.
         condition_input = _create_condition_input(
-            design=expanded_design,
+            design=expanded_design.detach(),
             y_dict=y_dict,
             observation_labels=self.experiment.observation_labels,
         )

@@ -111,6 +111,11 @@ class Evaluator:
         self.profile = profile
         self.design_chunk_size = design_chunk_size  # Number of designs per chunk (None = use all)
         self.sort = sort
+        # A --optimize-design flow followed its moving designs, so it says nothing about nominal.
+        self.design_optimized = bool(self.run_args.get("optimize_design"))
+        if self.design_optimized and not exclude_nominal:
+            print("Run trained with --optimize-design: leaving the nominal design out of the evaluation")
+            exclude_nominal = True
         self.exclude_nominal = exclude_nominal
         self.plot_prior = plot_prior
         self.batch_size = batch_size  # Batch size for sample_posterior to reduce memory usage
@@ -466,6 +471,8 @@ class Evaluator:
                 ("optimal", "tab:orange", optimal_design),
                 ("nominal", "tab:blue", self.experiment.nominal_design),
             )
+            if self.design_optimized:
+                inputs_spec = inputs_spec[:1]
             samples_by_series = {}
             y_by_series = {}
             design_by_series = {}
@@ -1876,11 +1883,13 @@ class Evaluator:
         triangle (``plot_posterior_full_range``) is made from that NPZ.
         """
         auto_seed(self.seed)
+        display = ("optimal",) if self.design_optimized else ("nominal", "optimal")
         nf_entries = nf_posterior_entries(
             self.experiment,
             posterior_flow,
             self.eig_data,
             eval_step,
+            display=display,
             guide_samples=self.guide_samples,
             transform_output=self.nf_transform_output,
             params=params,
@@ -1920,6 +1929,7 @@ class Evaluator:
         self.plotter.plot_posterior(
             self.experiment,
             nf_entries,
+            display=display,
             eval_step=eval_step,
             eig_data=self.eig_data,
             params=params,
@@ -1936,7 +1946,7 @@ class Evaluator:
             # 5e4 dots per series keeps the 2D panels readable; the 1D histograms,
             # counts and contours still use every sample.
             plt.close(self.plotter.plot_posterior_full_range(
-                posterior_samples_path=out_path, max_scatter=50_000
+                posterior_samples_path=out_path, display=display, max_scatter=50_000
             ))
 
     def run(self, eval_step=None):

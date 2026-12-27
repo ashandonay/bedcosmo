@@ -386,6 +386,7 @@ def _make_evaluator(tmp_path, experiment, eig_data):
     ev.plot_prior = False
     ev.sort = True
     ev.exclude_nominal = False
+    ev.design_optimized = False
     ev.nominal_index = 0
     ev.step_diagnostics = False
     ev.marginal_eig_subsets = []
@@ -441,7 +442,7 @@ def test_run_plots_sampled_entries_and_saves_npz(tmp_path):
 
     # The full-range triangle comes from the saved NPZ.
     ev.plotter.plot_posterior_full_range.assert_called_once_with(
-        posterior_samples_path=bundle["path"], max_scatter=50_000
+        posterior_samples_path=bundle["path"], display=("nominal", "optimal"), max_scatter=50_000
     )
 
     # Replot from the NPZ keeps the saved legend labels.
@@ -449,6 +450,26 @@ def test_run_plots_sampled_entries_and_saves_npz(tmp_path):
         bundle, SimpleNamespace(cosmo_params=["p0", "p1"], latex_labels=["a", "b"])
     )
     assert [e["label"] for e in entries] == [e["label"] for e in plotted]
+
+
+def test_run_of_a_design_optimized_flow_leaves_nominal_out(tmp_path):
+    """The flow followed its moving design, so only that design's posterior is sampled."""
+    ev = _make_evaluator(tmp_path, _entries_experiment(), _eig_data_with_marginal())
+    ev.design_optimized = True
+    ev.get_eig = MagicMock(return_value=(np.array([0.1, 0.9, 0.5]), np.zeros(3)))
+    ev.plotter.plot_posterior_full_range.side_effect = lambda **kw: plt.figure()
+    samples = _make_mcsamples(np.zeros((20, 2)), ["p0", "p1"])
+    with patch("bedcosmo.evaluate.render_overlay"), \
+         patch("bedcosmo.evaluate.load_model", return_value=(MagicMock(name="flow"), 100)), \
+         patch("bedcosmo.util.sample_nf", return_value=samples):
+        ev.run(eval_step=100)
+
+    bundle = load_posterior_samples_file(
+        ev.save_path, step=100, generated_by="Evaluator.run", require_series=("optimal",)
+    )
+    assert list(bundle["series_names"]) == ["optimal"]
+    for plot in (ev.plotter.plot_posterior, ev.plotter.plot_posterior_full_range):
+        assert plot.call_args.kwargs["display"] == ("optimal",)
 
 
 def test_run_saves_npz_before_plotting(tmp_path):

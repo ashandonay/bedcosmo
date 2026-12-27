@@ -1144,6 +1144,18 @@ def load_model(experiment, step, run_obj, run_args, device, global_rank=0):
         print(f"Warning: Step {effective_step} not found in checkpoints. Loading checkpoint for step {selected_step} instead.")
         effective_step = selected_step
 
+    # With --optimize-design the designs moved during training, and the run's designs.npz holds
+    # the latest ones. The flow only knows the designs it was at when this checkpoint was saved.
+    trained_at = checkpoint.get("designs")
+    if trained_at is not None:
+        ours = experiment.designs[: len(trained_at)].to(trained_at.device)
+        if ours.shape != trained_at.shape or not torch.allclose(ours, trained_at):
+            warnings.warn(
+                f"The flow at step {selected_step} was trained at designs {trained_at.tolist()}, not "
+                "at this experiment's, so its EIGs and posteriors here are not reliable.",
+                stacklevel=2,
+            )
+
     # Rebuild the flow at the guide's saved output dim. For a focused-target
     # run this is len(target_params); keep the experiment's target columns in
     # sync so eval slices the same columns the guide was trained on. Legacy

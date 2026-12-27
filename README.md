@@ -68,6 +68,26 @@ Run `./submit.sh` with no arguments for the full list of job types and flags.
 - Restart jobs also get their new run pre-created, without a snapshot (the job copies config from the source run). So every job knows its MLflow run at submission, which is where its log goes (see [Job logs](#job-logs)).
 - The snapshot covers config and data only, **not code**. Jobs import `bedcosmo` from disk when the process starts, so editing `src/` while a job is queued or running changes what that job runs.
 
+### Optimizing the Design During Training
+
+`--optimize-design` trains the designs along with the flow. The loss is minus the flow's lower bound on the EIG (up to the prior entropy), so its gradient through the simulated data also says which way each design should move. No likelihood is evaluated: the experiment only has to simulate data that are differentiable in the design, and training stops with an error if they are not. `nmc --optimize` (see [Optimizing the design](#optimizing-the-design)) climbs the likelihood's own bound instead, and is the cheaper choice where NMC resolves the draws.
+
+```bash
+# From the nominal design, with each class free down to about 1% of its nominal share
+./submit.sh train num_tracers base --optimize-design --n-particles-per-device 6500 \
+    --design-input-type nominal \
+    --design-lower [0.0004,0.003,0.0043,0.0025] --design-upper [1.0,1.0,1.0,1.0]
+```
+
+- **Starts.** The starting designs are the usual pool (`--design-input-type nominal` for nominal alone). Every row climbs independently under the one flow, and the batch is `n_particles_per_device` × rows, so use a few rows with many particles rather than a grid.
+- **Region.** Designs stay inside design_args' `lower`/`upper` and `[sum_lower, sum_upper]`; a start outside is projected onto it. `upper` must be set. Check these bounds first: the ones in num_tracers' `design_args_dr1.yaml` cap QSO at 0.29.
+- **Hold.** The designs stay at their starts for the first `--optimize-hold-fraction` of training (default 0.2), because an untrained flow's gradient can point the wrong way.
+- **Step size.** After that each coordinate moves by up to about `--optimize-lr` design units per step (default 1e-4), decaying with the flow's learning rate. The default suits designs that are fractions, so scale it for designs in other units.
+- **Outputs.** MLflow gets `design_{row}_{label}` every 100 steps. The run's `designs.npz` and `design_args.yaml` are rewritten with the current designs at every checkpoint, and checkpoints hold the designs and their optimizer state, so resume continues the climb and a restart begins at the last designs.
+- **Evaluation.** The flow knows only the designs it ended at. `eval` therefore scores those, leaves nominal out, and warns when `--eval-step` picks a checkpoint trained at other designs; `log_nominal_area` is off during training. To compare with nominal or with another run's design, score both with one `nmc` job.
+
+The flow's gradient is only as good as the flow, and nothing corrects it. On BAO `base` (box prior, fiducial covariance), a prototype of this option ended 50,000 steps from nominal 0.009 bits below the best design's exact EIG, 98% of the gain over nominal. The rest was ELG, left at 1.25% of the budget instead of its 0.43% floor: once a class is that small, the flow barely responds to its data and its gradient is near zero.
+
 ### Resuming/Restarting Training
 
 ```bash

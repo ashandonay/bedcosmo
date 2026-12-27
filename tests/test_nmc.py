@@ -532,14 +532,14 @@ def _provenance(tmp_path, **args):
 
 
 def test_design_region_broadcasts_scalar_bounds_and_opens_null_sums(tmp_path):
-    lower, upper, sum_lower, sum_upper = design_region(DESIGN_ARGS, str(tmp_path / "none"), "cpu")
+    lower, upper, sum_lower, sum_upper = design_region(DESIGN_ARGS, "cpu", str(tmp_path / "none"))
     torch.testing.assert_close(lower, LOWER)
     torch.testing.assert_close(upper, UPPER)
     assert (sum_lower, sum_upper) == (1.0, math.inf)
 
 
 def test_design_region_accepts_the_pool_it_was_drawn_from(tmp_path):
-    design_region(DESIGN_ARGS, _provenance(tmp_path, upper=[1.0, 1.0, 1.0]), "cpu")
+    design_region(DESIGN_ARGS, "cpu", _provenance(tmp_path, upper=[1.0, 1.0, 1.0]))
 
 
 @pytest.mark.parametrize(
@@ -547,12 +547,12 @@ def test_design_region_accepts_the_pool_it_was_drawn_from(tmp_path):
 )
 def test_design_region_rejects_bounds_the_pool_was_not_drawn_from(tmp_path, field, value):
     with pytest.raises(ValueError, match="differs from the pool"):
-        design_region(DESIGN_ARGS, _provenance(tmp_path, **{field: value}), "cpu")
+        design_region(DESIGN_ARGS, "cpu", _provenance(tmp_path, **{field: value}))
 
 
 def test_design_region_needs_an_upper_bound(tmp_path):
-    with pytest.raises(ValueError, match="--optimize needs"):
-        design_region({**DESIGN_ARGS, "upper": None}, str(tmp_path / "none"), "cpu")
+    with pytest.raises(ValueError, match="Optimizing the design needs"):
+        design_region({**DESIGN_ARGS, "upper": None}, "cpu", str(tmp_path / "none"))
 
 
 class _AllocationExperiment:

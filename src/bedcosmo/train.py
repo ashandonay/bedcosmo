@@ -18,6 +18,7 @@ from urllib.request import urlopen
 
 import pyro
 from pyro import poutine
+from bedcosmo.nmc import design_region, project_designs
 from bedcosmo.pyro_oed_src import nf_loss, LikelihoodDataset
 from pyro.contrib.util import lexpand, rexpand
 
@@ -71,6 +72,8 @@ class Trainer:
         self.experiment = init_experiment(self.run_obj, self.run_args, checkpoint=self.checkpoint, device=self.device, global_rank=self.global_rank, design_args=self.design_args, profile=self.profile)
         if tdist.is_initialized():
             self._sync_prior_state()
+        if self.run_args.get("optimize_design"):
+            self._init_design_optimizer()
 
         # Print design information in verbose mode
         if self.global_rank == 0 and self.verbose:
@@ -310,6 +313,8 @@ class Trainer:
             opt_start = time.time()
         # Optimizer step
         self.optimizer.step()
+        if self.run_args.get("optimize_design"):
+            self._step_designs(current_step)
         # Ensure optimizer step completes
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -343,6 +348,52 @@ class Trainer:
         step_time = (time.time() - start_time) if start_time is not None else None
 
         return loss, agg_loss, global_loss, global_agg_loss, current_step, step_time, grad_norm
+
+    def _init_design_optimizer(self):
+        """Train the designs along with the flow (``--optimize-design``).
+
+        The loss is minus the flow's lower bound on the EIG, up to the prior entropy, so its
+        gradient through the simulated data moves each design toward a higher EIG, with no
+        likelihood evaluated (Foster et al. 2020). Every row of the starting pool climbs
+        independently under the one flow. The region is design_args' box and sum bounds.
+        """
+        self.design_region = design_region(self.run_args["design_args"], self.device)
+        designs = project_designs(self.experiment.designs, *self.design_region)
+        if self.run_args.get("resume_id"):
+            designs = self.checkpoint["designs"].to(self.device)
+        self.experiment.designs = designs.requires_grad_()
+        self.design_optimizer = torch.optim.Adam([designs], lr=self.run_args["optimize_lr"], eps=1e-12)
+        if self.run_args.get("resume_id"):
+            self.design_optimizer.load_state_dict(self.checkpoint["design_optimizer_state_dict"])
+        if self.global_rank == 0:
+            print(f"Optimizing {len(designs)} design(s) over {self.design_region}")
+
+    def _step_designs(self, current_step):
+        """Move the designs up the flow's EIG bound by projected Adam; collective over ranks.
+
+        They stay put for the first ``optimize_hold_fraction`` of training, since an untrained
+        flow's gradient can point the wrong way. After that the per-coordinate step is about
+        ``optimize_lr`` design units, decaying with the flow's learning rate.
+        """
+        designs = self.experiment.designs
+        if designs.grad is None:
+            raise RuntimeError(
+                f"--optimize-design needs simulated data that is differentiable in the design; "
+                f"{self.cosmo_exp}'s likelihood gives no gradient"
+            )
+        if current_step >= self.run_args["optimize_hold_fraction"] * self.run_args["total_steps"]:
+            tdist.all_reduce(designs.grad, op=tdist.ReduceOp.SUM)
+            with torch.no_grad():
+                # Adam's per-coordinate scaling would turn a gradient that raises every coordinate
+                # into a move the sum bound projects away, so it works on the gradient's feasible
+                # part: the direction a small projected step moves (as nmc's stochastic climb).
+                small_step = designs - 1e-3 * designs.grad / tdist.get_world_size()
+                designs.grad = designs - project_designs(small_step, *self.design_region)
+                flow_lr = self.optimizer.param_groups[0]["lr"] / self.run_args["initial_lr"]
+                self.design_optimizer.param_groups[0]["lr"] = self.run_args["optimize_lr"] * flow_lr
+                self.design_optimizer.step()
+                designs.copy_(project_designs(designs, *self.design_region))
+        self.design_optimizer.zero_grad()
 
     @profile_method
     def run(self):
@@ -483,6 +534,8 @@ class Trainer:
                     
                     # Log the global nominal area on rank 0
                     if self.global_rank == 0:
+                        if self.run_args.get("optimize_design"):
+                            self._save_design_array()
                         if self.verbose:
                             print_training_state(self.posterior_flow, self.optimizer, current_step)
                         if global_loss < self.best_loss:
@@ -495,7 +548,7 @@ class Trainer:
 
                 # Update progress bar or print status
                 if current_step % 10 == 0:
-                    self._log_batch_health(loss, context, grad_norm, current_step)
+                    self._log_batch_health(loss, context.detach(), grad_norm, current_step)
                     mlflow.log_metric(f"loss_rank_{self.global_rank}", loss.mean().detach().item(), step=current_step)
                     mlflow.log_metric(f"agg_loss_rank_{self.global_rank}", agg_loss.detach().item(), step=current_step)
                     if self.global_rank == 0:
@@ -503,6 +556,12 @@ class Trainer:
                         mlflow.log_metric("agg_loss", global_agg_loss, step=current_step)
                         for param_group in self.optimizer.param_groups:
                             mlflow.log_metric("lr", param_group['lr'], step=current_step)
+                        if self.run_args.get("optimize_design") and current_step % 100 == 0:
+                            mlflow.log_metrics({
+                                f"design_{i}_{label}": value
+                                for i, design in enumerate(self.experiment.designs.tolist())
+                                for label, value in zip(self.run_args["design_args"]["labels"], design)
+                            }, step=current_step)
                         
                         # Calculate seconds per step
                         elapsed_time = time.time() - training_start_time
@@ -546,6 +605,9 @@ class Trainer:
         })
         if self.global_rank == 0:
             print(f"Saved last rank-specific checkpoints for all ranks")
+            if self.run_args.get("optimize_design"):
+                self._save_design_array()
+                print(f"Optimized design(s), {self.run_args['design_args']['labels']}: {self.experiment.designs.tolist()}")
 
         # Synchronize all ranks before expensive plotting
         if "LOCAL_RANK" in os.environ:
@@ -616,6 +678,10 @@ class Trainer:
 
         if scheduler is not None:
             checkpoint['scheduler_state_dict'] = scheduler.state_dict()
+
+        if self.run_args.get("optimize_design"):
+            checkpoint['designs'] = self.experiment.designs.detach().clone()
+            checkpoint['design_optimizer_state_dict'] = self.design_optimizer.state_dict()
         
         if step is not None:
             checkpoint['step'] = step
@@ -1289,10 +1355,17 @@ class Trainer:
                     print(f"Saved design_args.yaml to artifacts: {design_args_artifact_path}")
 
     def _save_design_array(self):
-        """Freeze the design pool into the run's artifacts (see ``save_design_array``)."""
+        """Freeze the design pool into the run's artifacts (see ``save_design_array``).
+
+        Optimized designs replace the starting ones, even where those were ``input_type: nominal``,
+        so the run reloads with the designs its flow knows.
+        """
         artifacts_dir = f"{self.storage_path}/mlruns/{mlflow.active_run().info.experiment_id}/{mlflow.active_run().info.run_id}/artifacts"
         print(f"Saving designs to artifacts directory.")
-        save_design_array(artifacts_dir, self.experiment.designs, self.run_args.get('design_args'))
+        design_args = self.run_args.get('design_args')
+        if self.run_args.get("optimize_design"):
+            design_args = {**design_args, "input_type": "variable"}
+        save_design_array(artifacts_dir, self.experiment.designs, design_args)
 
     def _fix_model_args(self, ref_run):
         """
@@ -1529,6 +1602,12 @@ if __name__ == '__main__':
     parser.add_argument('--restart-optimizer', action='store_true', help='Restart optimizer from checkpoint')
     parser.add_argument('--log-usage', action='store_true', help='Log compute usage of the training script')
     parser.add_argument('--profile', action='store_true', help='Enable profiling for a few steps and then exit.')
+    parser.add_argument('--optimize-design', action='store_true',
+                        help="Train the designs along with the flow: each starting design climbs the flow's EIG bound over design_args' region")
+    parser.add_argument('--optimize-hold-fraction', type=float, default=0.2,
+                        help='Fraction of training that keeps the starting designs, until the flow gives a usable gradient (only with --optimize-design)')
+    parser.add_argument('--optimize-lr', type=float, default=1e-4,
+                        help="Per-coordinate design step per training step, in design units; decays with the flow's learning rate (only with --optimize-design)")
     parser.add_argument('--prior-flow-path', type=str, default=None,
                         help='Path to prior flow checkpoint. Automatically loads prior_args from that run.')
 
@@ -1600,6 +1679,9 @@ if __name__ == '__main__':
     run_args = finalize_train_run_args(
         vars(args), run_args_dict, unknown_argv=unknown
     )
+    if run_args["optimize_design"]:
+        # The flow follows the moving designs, so its posterior at nominal means nothing.
+        run_args["log_nominal_area"] = False
 
     trainer = Trainer(
         cosmo_exp=args.cosmo_exp,
