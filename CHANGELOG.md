@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.13.10] - 2026-12-27
+
+### Changed
+
+- num_visits' photometric errors are computed in torch on the experiment's device, from a closed form of the
+  matched-filter sum over the postage stamp instead of a rendered 31x31 stamp per (draw, design, band). Errors agree
+  with the old code to 1e-15 relative. For 10,000 draws of the DESI8 prior x 101 designs, the errors take 6 ms and
+  0.2 GB on an RTX 3090 shared with another job, where the old code took about 70 us per (draw, design) pair on the CPU
+  and 47 GB per temporary array.
+
+### Fixed
+
+- `nmc --optimize` runs on num_visits: the errors are now differentiable in the visits, with a finite gradient at the
+  `mag_err_cap` and for bands with no visits.
+
+### Removed
+
+- The `threshold` argument of `NumVisits`, a per-pixel detection cut in units of the sky noise. Every config and saved
+  run used the default of 0, which keeps every pixel.
+
 ## [0.13.9] - 2026-12-27
 
 ### Fixed

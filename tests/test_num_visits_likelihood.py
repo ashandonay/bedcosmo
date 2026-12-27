@@ -2,7 +2,8 @@
 
 The mean depends on theta alone; the diagonal covariance on theta and the visits. Broadcasting
 theta (n, 1) against designs (1, D) agrees with every pair evaluated alone, and unnorm_lfunc is
-the same density laid out on bayesdesign grids.
+the same density laid out on bayesdesign grids. The magnitude errors are a closed form of a
+matched filter over the pixels of a postage stamp, differentiable in the visits.
 """
 
 import contextlib
@@ -13,6 +14,8 @@ import pyro.poutine as poutine
 import pytest
 import torch
 
+from bedcosmo.nmc import optimize_designs
+from bedcosmo.num_visits.experiment import s0, sbar
 from bedcosmo.util import init_experiment
 
 _MODELS = {
@@ -108,3 +111,84 @@ def test_unnorm_lfunc_is_the_likelihood_density_on_bayesdesign_grids(exp, stacke
     )
     expected = torch.exp(log_density - log_density.max()).numpy()
     np.testing.assert_allclose(out.reshape(expected.shape), expected, rtol=1e-9, atol=1e-300)
+
+
+# From bright to undetectable: a cap of 10 mag binds for the faint end, and the last has no flux.
+MAGS = torch.tensor([15.0, 20.0, 24.0, 27.0, 30.0, 45.0, float("inf")], dtype=torch.float64)
+
+
+def _pixel_sum_errors(exp, mags, nvisits, undetected):
+    """Matched-filter errors (n_mag, n_design, F) summed over the pixels of each rendered stamp."""
+    out = np.empty((len(mags), len(nvisits), exp.num_filters))
+    for (i, d, f), _ in np.ndenumerate(out):
+        band, n = exp.filters_list[f], nvisits[d, f].item()
+        seconds = n * exp.visit_time
+        pixels = 10 ** (-0.4 * (mags[i].item() - s0[band])) * seconds * exp._base_img
+        variance = (
+            pixels
+            + sbar[band] * seconds * exp.pixel_scale**2
+            + exp.dark_current * seconds
+            + exp.read_noise**2 * n * exp.n_exp_per_visit
+        )
+        snr = (pixels**2).sum() / np.sqrt((pixels**2 * variance).sum()) if pixels.any() else 0.0
+        out[i, d, f] = 2.5 / np.log(10) / snr if snr > 0 else undetected
+    return out
+
+
+@pytest.mark.parametrize("cap", [10.0, None])
+def test_magnitude_errors_match_a_sum_over_pixels(exp, monkeypatch, cap):
+    monkeypatch.setattr(exp, "mag_err_cap", cap)
+    designs = torch.stack([torch.ones(exp.num_filters), exp.nominal_design, exp.designs[0]])
+    errors = exp._magnitude_errors(MAGS[:, None, None], designs[None].double())
+    expected = _pixel_sum_errors(exp, MAGS, designs, undetected=2.5 / np.log(10) / 1e-10)
+    if cap is not None:
+        assert (expected[:3] < cap).all() and (expected[-2:] > cap).all()
+        expected = np.minimum(expected, cap)
+    np.testing.assert_allclose(errors.numpy(), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize("cap", [10.0, None])
+def test_magnitude_error_gradient_matches_finite_differences(exp, monkeypatch, cap):
+    monkeypatch.setattr(exp, "mag_err_cap", cap)
+    nvisits = (exp.nominal_design * torch.tensor([[[0.1]], [[1.0]]])).expand(2, len(MAGS), -1)
+    nvisits = nvisits.double().clone().requires_grad_(True)
+    mags = MAGS[:, None]
+    (grad,) = torch.autograd.grad(exp._magnitude_errors(mags, nvisits).sum(), nvisits)
+    with torch.no_grad():
+        h = 1e-4 * nvisits
+        up, down = (exp._magnitude_errors(mags, nvisits + s * h) for s in (1, -1))
+    assert (grad[:, :3] < 0).all()  # detected: more visits, smaller error
+    torch.testing.assert_close(grad, (up - down) / (2 * h), rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("cap", [10.0, None])
+def test_band_without_visits_is_undetected_with_a_finite_gradient(exp, monkeypatch, cap):
+    monkeypatch.setattr(exp, "mag_err_cap", cap)
+    nvisits = torch.zeros(exp.num_filters, dtype=torch.float64, requires_grad=True)
+    errors = exp._magnitude_errors(MAGS[:, None], nvisits)
+    (grad,) = torch.autograd.grad(errors.sum(), nvisits)
+    undetected = cap if cap is not None else 2.5 / np.log(10) / 1e-10
+    torch.testing.assert_close(errors, torch.full_like(errors, undetected))
+    torch.testing.assert_close(grad, torch.zeros_like(grad))
+
+
+def test_optimize_designs_climbs_the_likelihood(exp):
+    def sample_prior(n):
+        with pyro.plate_stack("prior", (n,)):
+            return exp.sample_parameters((n,))
+
+    lower, upper = (torch.tensor(b, dtype=torch.float64) for b in ([50, 80, 170], [90, 120, 290]))
+
+    def climb(max_steps):
+        pyro.set_rng_seed(0)  # the same draws, so the two bounds compare
+        starts = exp.designs[[0, -1]].double()
+        args = (exp.likelihood, sample_prior, starts, lower, upper, 400.0, 400.0)
+        return optimize_designs(
+            *args, n_outer=100, n_inner=500, chunk_size=250, max_steps=max_steps, step=1000.0
+        )
+
+    _, start_bound = climb(0)
+    designs, bound = climb(5)
+    assert (bound > start_bound).all()
+    assert (designs >= lower).all() and (designs <= upper).all()
+    torch.testing.assert_close(designs.sum(-1), torch.full((2,), 400.0, dtype=torch.float64))

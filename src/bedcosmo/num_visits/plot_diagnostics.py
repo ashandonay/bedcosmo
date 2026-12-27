@@ -18,7 +18,7 @@ import torch
 
 sys.path.insert(0, "src")
 from bedcosmo.num_visits import NumVisits
-from bedcosmo.num_visits.experiment import s0
+from bedcosmo.num_visits.experiment import s0, sbar
 
 PLOTS_DIR = Path(__file__).resolve().parent / "plots"
 
@@ -129,28 +129,22 @@ def decompose_errors(exp, z_grid):
     mags = exp._calculate_magnitudes(flux_aa).detach().cpu().numpy()
     nvisits_np = exp.nominal_design.unsqueeze(0).expand(len(z_grid), -1).cpu().numpy()
 
-    pad_shape = (1,) * (mags.ndim - 1) + (exp.num_filters,)
-    s0_arr = exp._s0_array.reshape(pad_shape)
-    sbar = exp._sbar_array.reshape(pad_shape)
+    s0_arr = np.array([s0[band] for band in exp.filters_list])
+    sbar_arr = np.array([sbar[band] for band in exp.filters_list])
 
     fluxes = 10.0 ** (-0.4 * (mags - s0_arr)) * nvisits_np * exp.visit_time
     pixels = fluxes[..., np.newaxis, np.newaxis] * exp._base_img
 
-    sigma_sky_threshold = np.sqrt(sbar * nvisits_np * exp.visit_time * (exp.pixel_scale**2))
-    mask = pixels > (exp.threshold * sigma_sky_threshold[..., np.newaxis, np.newaxis])
-    masked_pixels = pixels * mask
+    signal = (pixels**2).sum(axis=(-2, -1))
 
-    signal = (masked_pixels**2).sum(axis=(-2, -1))
-
-    sky_var_pp = sbar * nvisits_np * exp.visit_time * (exp.pixel_scale**2)
+    sky_var_pp = sbar_arr * nvisits_np * exp.visit_time * (exp.pixel_scale**2)
     dark_var_pp = exp.dark_current * nvisits_np * exp.visit_time
     read_var_pp = (exp.read_noise**2) * nvisits_np * exp.n_exp_per_visit
-    src_var_pp = masked_pixels
 
-    noise2_sky = (masked_pixels**2 * sky_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
-    noise2_src = (masked_pixels**2 * src_var_pp).sum(axis=(-2, -1))
-    noise2_dark = (masked_pixels**2 * dark_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
-    noise2_read = (masked_pixels**2 * read_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
+    noise2_sky = (pixels**2 * sky_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
+    noise2_src = (pixels**3).sum(axis=(-2, -1))
+    noise2_dark = (pixels**2 * dark_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
+    noise2_read = (pixels**2 * read_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
 
     noise2_total = noise2_sky + noise2_src + noise2_dark + noise2_read
     noise_total = np.sqrt(noise2_total)
@@ -164,8 +158,7 @@ def decompose_errors(exp, z_grid):
     frac_dark = noise2_dark / safe_total
     frac_read = noise2_read / safe_total
 
-    n_masked = np.maximum(mask.sum(axis=(-2, -1)), 1)
-    src_var_avg = masked_pixels.sum(axis=(-2, -1)) / n_masked
+    src_var_avg = pixels.mean(axis=(-2, -1))
 
     return {
         "sigma_mag": sigma_mag,

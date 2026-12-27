@@ -204,15 +204,21 @@ Unlike the blackbody model, absolute brightness is a **free amplitude** (`log_c_
 
 Photometric uncertainties are derived from a matched-filter signal-to-noise calculation on a simulated postage stamp:
 
-1. A Gaussian galaxy profile (sigma = 2 arcsec) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim.
-2. Source counts per pixel are computed from the model magnitude, the zeropoint, and the total exposure time (`N_visits * t_visit`, where `t_visit = 30 s` by default: 2 exposures of 15 s each).
+1. A Gaussian galaxy profile (sigma = 2 arcsec) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered once, when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
+2. Source counts per pixel are `F * p`, with `F` from the model magnitude, the zeropoint, and the total exposure time (`N_visits * t_visit`, where `t_visit = 30 s` by default: 2 exposures of 15 s each).
 3. Noise variance per pixel sums four terms:
    - **Sky background**: `sbar * N_visits * t_visit * (pixel_scale)^2`, where `sbar` is the dark-sky brightness in counts/s/arcsec^2.
    - **Source Poisson noise**: the pixel counts themselves.
    - **Dark current**: `dark_current * N_visits * t_visit` (default 0.2 e-/s).
    - **Read noise**: `read_noise^2 * N_visits * n_exp` (default 8.8 e- per read, 2 reads per visit).
-4. A matched-filter SNR is computed: `SNR = sum(pixel^2) / sqrt(sum(pixel^2 * variance))`, summing over pixels above a detection threshold.
-5. The magnitude error is `sigma_m = (2.5 / ln 10) / SNR`, with an optional systematic floor `sigma_sys` added in quadrature. Sources with SNR too low for a meaningful error are assigned `sigma_m = 10` (effectively undetectable).
+4. The matched-filter SNR is `SNR = sum(pixel^2) / sqrt(sum(pixel^2 * variance))` over every pixel of the stamp. Only the source term varies between pixels, so the sums reduce to two constants of the stamp, `m2 = sum(p^2)` and `m3 = sum(p^3)`:
+
+   `SNR = F * m2 / sqrt(F * m3 + B * m2)`
+
+   where `B` is the sum of the other three variances. `F` and `B` are both proportional to `N_visits`, so `SNR` grows as `sqrt(N_visits)` at any brightness.
+5. The magnitude error is `sigma_m = (2.5 / ln 10) / SNR`, so `sigma_m` falls as `1 / sqrt(N_visits)`. It is capped at `mag_err_cap` (default 10 mag, effectively undetectable), which also covers a source with no flux or a band with no visits, and floored at `1e-6`. With `mag_err_cap=None` there is no cap, and those two cases get `sigma_m = 1.1e10`.
+
+The errors are computed in torch on the experiment's device and are differentiable in the visits, which `./submit.sh nmc --optimize` needs. Where the cap binds, the gradient is zero.
 
 ### 3. Generative model (`pyro_model`)
 
@@ -234,7 +240,7 @@ Both variants then share the same noise model:
 4. Build a **diagonal** covariance matrix `C = diag(sigma^2)` — the six band magnitudes are independent given the SED.
 5. Sample observed magnitudes `y ~ MultivariateNormal(mu, C)`.
 
-Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair. Each pair renders the postage stamp of §2, which makes NMC slower here than for num_tracers.
+Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair.
 
 With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE) on the CPU, not from the `prior_pool_size` rows training reuses. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
 
