@@ -1,7 +1,7 @@
 """Tests for the native PriorFlow acting as the empirical prior sampler + density.
 
 Covers Path-B "flow as prior" wiring: PriorFlow.sample() (native only),
-EmpiricalSedPrior.enable_flow_prior / build_pool_from_flow / uses_flow_prior,
+EmpiricalSedPrior.enable_flow_prior / build_pool_from_flow / uses_flow_prior / sample_fresh,
 and log_prob_gaussianized_from_native (production transform_input entropy path).
 """
 
@@ -11,7 +11,11 @@ import numpy as np
 import pytest
 import torch
 
-from bedcosmo.num_visits.empirical.sed_prior import EmpiricalPriorPool, EmpiricalSedPrior
+from bedcosmo.num_visits.empirical.sed_prior import (
+    EmpiricalPriorPool,
+    EmpiricalSedPrior,
+    build_gpu_prior_pool,
+)
 from bedcosmo.prior_flow import (
     SPACE_GAUSSIANIZED,
     SPACE_NATIVE,
@@ -139,6 +143,54 @@ def test_build_pool_from_flow_rejects_samples_outside_training_support():
     assert samples.shape == (100, len(FEATURES))
     assert np.all(samples >= 0.0)
     assert np.all(samples <= 1.0)
+
+
+def _kde_prior() -> EmpiricalSedPrior:
+    from sklearn.neighbors import KernelDensity
+    from sklearn.preprocessing import StandardScaler
+
+    x = np.random.default_rng(3).normal(size=(300, len(FEATURES)))
+    scaler = StandardScaler().fit(x)
+    kde = KernelDensity(bandwidth=0.4).fit(scaler.transform(x))
+    artifact = {
+        "feature_names": list(FEATURES),
+        "n_templates": 2,
+        "parameterization": "ilr",
+        "kde": kde,
+        "scaler": scaler,
+    }
+    return EmpiricalSedPrior(artifact, build_gpu_prior_pool(artifact, 200))
+
+
+def _native_flow_prior() -> EmpiricalSedPrior:
+    prior = _prior_with_pool()
+    prior.artifact["feature_bounds_min"] = np.full(len(FEATURES), 2.0)
+    prior.artifact["feature_bounds_max"] = np.full(len(FEATURES), 5.0)
+    prior.attach_flow(_tiny_flow(SPACE_NATIVE))
+    prior.build_pool_from_flow(200, seed=2)
+    return prior
+
+
+@pytest.mark.parametrize("make_prior", [_kde_prior, _native_flow_prior])
+def test_sample_fresh_draws_new_rows_from_the_pools_density(make_prior):
+    prior = make_prior()
+    torch.manual_seed(0)
+    first, second = prior.sample_fresh(5000), prior.sample_fresh(5000)
+    after = torch.rand(3)
+    rows = torch.cat([prior.pool.pool, first, second])
+    assert len(torch.unique(rows, dim=0)) == len(rows)
+    if prior.uses_flow_prior():
+        assert first.min() >= 2.0 and first.max() <= 5.0
+    # Same density as the pool: means agree within 5 standard errors of the 200-row pool.
+    pool = prior.pool.pool
+    assert ((first.mean(0) - pool.mean(0)).abs() < 5 * pool.std(0) / len(pool) ** 0.5).all()
+
+    # Reproducible from the global seed, and each call takes only its own seed from that stream.
+    torch.manual_seed(0)
+    assert torch.equal(prior.sample_fresh(5000), first)
+    torch.manual_seed(0)
+    torch.randint(2**31, (2,))
+    assert torch.equal(torch.rand(3), after)
 
 
 def test_enable_flow_prior_loads_native_and_gaussianized(tmp_path):

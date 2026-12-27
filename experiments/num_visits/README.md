@@ -236,6 +236,8 @@ Both variants then share the same noise model:
 
 Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair. Each pair renders the postage stamp of §2, which makes NMC slower here than for num_tracers.
 
+With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE) on the CPU, not from the `prior_pool_size` rows training reuses. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
+
 NMC gives the **joint** EIG over every sampled parameter. For EIG on a subset such as `z` alone, use a focused guide with an ILR prior. This task requires integrating over the SED parameters given `z`.
 
 ## Cosmology Models (`models.yaml`)
