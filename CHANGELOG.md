@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- `nmc --optimize` is now `nmc --optimize-design`, the same flag as in `train`. The old name stops with an error. Its
+  settings (`--optimize-starts`, `--optimize-lr`, ...) keep their names.
 - `nmc.design_region` takes the device before an optional `provenance_path`.
 
 ## [0.13.10] - 2026-12-27
