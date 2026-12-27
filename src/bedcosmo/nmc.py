@@ -865,7 +865,9 @@ def main():
         save_design_array(artifacts_dir, experiment.designs, run_args["design_args"])
         n_configured = len(experiment.designs)
         nominal_index = None if args.exclude_nominal else experiment.add_nominal_to_designs()
-        # Every inner draw must be fresh: the prior-flow cache reshuffles and reuses 1e5 rows.
+        # Every draw must be fresh: the prior-flow cache reshuffles and reuses 1e5 rows, and
+        # num_visits' empirical prior a pool of 65,536. Reused rows put theta_0 itself among the
+        # inner draws, which caps the EIG at log2(rows) and closes the bracket below the truth.
         experiment.prior_flow_use_cache = False
 
         # With --optimize the pool only ranks the starts, and the starts are scored again on
