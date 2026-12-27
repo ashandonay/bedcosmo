@@ -159,7 +159,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         nominal_design=None,
         pixel_scale=0.2,
         stamp_size=31,
-        threshold=0.0,
         exposure_time=15.0,
         n_exp_per_visit=2,
         read_noise=8.8,
@@ -297,7 +296,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
         self.pixel_scale = pixel_scale
         self.stamp_size = stamp_size
-        self.threshold = threshold
         self.read_noise = read_noise
         self.dark_current = dark_current
         self.mag_err_cap = mag_err_cap
@@ -305,8 +303,21 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.exposure_time = exposure_time
         self.visit_time = exposure_time * n_exp_per_visit
         self._base_img = self._calculate_base_profile()
-        self._s0_array = np.array([s0[band] for band in self.filters_list], dtype=np.float64)
-        self._sbar_array = np.array([sbar[band] for band in self.filters_list], dtype=np.float64)
+        # Matched-filter moments of the unit-flux stamp, sum(p^2) and sum(p^3) over its pixels.
+        self._stamp_m2 = float((self._base_img**2).sum())
+        self._stamp_m3 = float((self._base_img**3).sum())
+        self._zeropoints = torch.tensor(
+            [s0[band] for band in self.filters_list], device=self.device, dtype=torch.float64
+        )
+        sky_rate = torch.tensor(
+            [sbar[band] for band in self.filters_list], device=self.device, dtype=torch.float64
+        )
+        # Source-free variance per pixel in one visit (e-^2): sky, dark current and read noise.
+        self._background_var = (
+            sky_rate * self.visit_time * self.pixel_scale**2
+            + self.dark_current * self.visit_time
+            + self.read_noise**2 * self.n_exp_per_visit
+        )
 
         # Cache filter data to avoid reloading on every call
         # Create a common wavelength grid and store all filters as tensors for parallel processing
@@ -1572,45 +1583,28 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
     @profile_method
     def _magnitude_errors(self, mags, nvisits):
-        mags_np = mags.detach().cpu().numpy()
-        nvisits_np = nvisits.detach().cpu().numpy()
+        """Magnitude errors of a matched filter on the source's postage stamp.
 
-        pad_shape = (1,) * (mags_np.ndim - 1) + (self.num_filters,)
-        s0 = self._s0_array.reshape(pad_shape)
-        sbar = self._sbar_array.reshape(pad_shape)
+        A source of F electrons per visit puts F p in each pixel of the unit-flux stamp p, on a
+        background variance B. Weighting the pixels by p, over N visits,
 
-        fluxes = 10.0 ** (-0.4 * (mags_np - s0)) * nvisits_np * self.visit_time
-        pixels = fluxes[..., np.newaxis, np.newaxis] * self._base_img
+            SNR^2 = N (F sum(p^2))^2 / (F sum(p^3) + B sum(p^2)).
 
-        sigma_sky = np.sqrt(sbar * nvisits_np * self.visit_time * (self.pixel_scale**2))
-        mask = pixels > (self.threshold * sigma_sky[..., np.newaxis, np.newaxis])
-        masked_pixels = pixels * mask
-
-        signal = (masked_pixels**2).sum(axis=(-2, -1))
-        sky_var = sbar * nvisits_np * self.visit_time * (self.pixel_scale**2)
-        dark_var = self.dark_current * nvisits_np * self.visit_time
-        read_var = (self.read_noise**2) * nvisits_np * self.n_exp_per_visit
-        src_var = masked_pixels
-
-        total_var = (
-            sky_var[..., np.newaxis, np.newaxis]
-            + src_var
-            + dark_var[..., np.newaxis, np.newaxis]
-            + read_var[..., np.newaxis, np.newaxis]
+        ``mags`` and ``nvisits`` are (..., num_filters) and broadcast. Differentiable in both.
+        """
+        flux = 10.0 ** (-0.4 * (mags - self._zeropoints)) * self.visit_time
+        snr2 = (
+            nvisits
+            * (flux * self._stamp_m2) ** 2
+            / (flux * self._stamp_m3 + self._background_var * self._stamp_m2)
         )
-        noise = np.sqrt((masked_pixels**2 * total_var).sum(axis=(-2, -1)))
-        snr = np.where(noise == 0, 0.0, signal / noise)
-        coeff = 2.5 / np.log(10.0)
-
-        # Calculate magnitude errors: coeff / snr, with optional cap
+        coeff = 2.5 / math.log(10.0)
+        # Bound SNR^2 rather than the error, so gradients stay finite at zero flux or visits.
         if self.mag_err_cap is not None:
-            min_snr_for_detection = coeff / self.mag_err_cap
-            mag_err = np.where(snr < min_snr_for_detection, self.mag_err_cap, coeff / snr)
+            snr2 = snr2.clamp(min=(coeff / self.mag_err_cap) ** 2)
         else:
-            mag_err = np.where(snr > 0, coeff / snr, coeff / 1e-10)
-
-        errors = torch.tensor(mag_err, device=self.device, dtype=torch.float64)
-        return torch.clamp(errors, min=1e-6)
+            snr2 = torch.where(snr2 > 0, snr2, 1e-20)
+        return (coeff / snr2.sqrt()).clamp(min=1e-6)
 
     def _model_magnitudes(self, parameters):
         """Model AB magnitudes (..., num_filters) for ``sample_parameters``-shaped parameters.
