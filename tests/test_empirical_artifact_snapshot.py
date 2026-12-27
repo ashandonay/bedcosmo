@@ -68,6 +68,32 @@ def test_release_prior_download_and_cache(monkeypatch, tmp_path, name, capsys):
     assert len(calls) == 1
 
 
+def test_release_prior_cached_by_another_process(monkeypatch, tmp_path):
+    from bedcosmo.num_visits.empirical import sed_prior
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path / "scratch"))
+    archive_path = tmp_path / "prior.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("joint_spline_prior.pt", b"checkpoint")
+        archive.writestr("joint_kde_fit.npz", b"fit")
+        archive.writestr("build_provenance.json", "{}")
+        archive.writestr("templates/desi8.param", "template")
+    monkeypatch.setitem(
+        sed_prior.RELEASE_PRIORS, "desi8", hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    )
+    cached = tmp_path / "scratch/bedcosmo/num_visits/empirical_prior/.release-v1/desi8"
+
+    def download(url, destination):
+        Path(destination).write_bytes(archive_path.read_bytes())
+        cached.mkdir()
+        (cached / "joint_spline_prior.pt").write_bytes(b"cached first")
+
+    monkeypatch.setattr(sed_prior.urllib.request, "urlretrieve", download)
+    assert sed_prior.download_release_prior("desi8") == cached
+    assert (cached / "joint_spline_prior.pt").read_bytes() == b"cached first"
+    assert [path.name for path in cached.parent.iterdir()] == ["desi8"]
+
+
 def test_local_desi8_takes_precedence(monkeypatch, tmp_path):
     from bedcosmo.num_visits.empirical import sed_prior
     from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow

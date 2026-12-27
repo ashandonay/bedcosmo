@@ -215,7 +215,8 @@ def download_release_prior(name: str) -> Path:
             raise ValueError(f"Empirical prior archive {name} is incomplete")
         try:
             unpacked.rename(root)
-        except FileExistsError:
+        except OSError:
+            # Another process cached it first: renaming onto a non-empty directory raises ENOTEMPTY.
             if not root.is_dir():
                 raise
     return root
@@ -247,8 +248,8 @@ def named_empirical_prior_args(name: str, overrides: dict | None = None) -> dict
     kde = root / SED_PRIOR_KDE_NATIVE_FILENAME
     if not spline.is_file() and not kde.is_file():
         raise FileNotFoundError(
-            f"No fitted empirical prior in {root}; "
-            "or run the empirical build_prior command for a custom prior"
+            f"No fitted empirical prior in {root}; run the empirical build_prior command first, "
+            f"or use a prebuilt prior ({', '.join(RELEASE_PRIORS)})"
         )
     density = normalize_prior_source(
         overrides.get("density_type", "joint_pattern_flow" if spline.is_file() else PRIOR_SOURCE_KDE)
