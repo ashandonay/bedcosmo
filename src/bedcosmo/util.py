@@ -1670,7 +1670,6 @@ _PRIOR_CLI_RESERVED = frozenset({"prior_args_path", "prior_flow_path", "prior_ar
 # Convenience for yaml fields that already start with prior_ (pool_size → prior_pool_size).
 _PRIOR_CLI_FIELD_ALIASES = {
     "pool_size": "prior_pool_size",
-    "pool_seed": "prior_pool_seed",
     "dir": "prior_dir",
 }
 

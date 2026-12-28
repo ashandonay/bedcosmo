@@ -1,4 +1,4 @@
-"""Empirical SED prior: MLflow artifacts, GPU pool, log-density, and sampling."""
+"""Empirical SED prior: MLflow artifacts, log-density, and sampling."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -390,94 +389,6 @@ def copy_sed_prior_artifacts(
     return True
 
 
-@dataclass
-class EmpiricalPriorPool:
-    """GPU tensor pool of prior draws plus feature metadata."""
-
-    pool: torch.Tensor
-    feature_names: list[str]
-    n_templates: int
-    bounds_min: torch.Tensor
-    bounds_max: torch.Tensor
-
-
-def build_gpu_prior_pool(
-    artifact: dict[str, Any],
-    pool_size: int,
-    *,
-    seed: int = 7,
-    device: str | torch.device = "cpu",
-    chunk_size: int = 10000,
-) -> EmpiricalPriorPool:
-    """
-    Fill a pool by CPU KDE sampling, then upload to ``device`` for O(1) indexed draws.
-    """
-    if pool_size <= 0:
-        raise ValueError("pool_size must be positive")
-    device = torch.device(device)
-    feature_names = list(artifact["feature_names"])
-    n_templates = int(artifact["n_templates"])
-    chunks = []
-    remaining = pool_size
-    chunk_seed = seed
-    while remaining > 0:
-        n = min(chunk_size, remaining)
-        x = sample_sed_prior(artifact, n, seed=chunk_seed)
-        chunks.append(x)
-        remaining -= n
-        chunk_seed = chunk_seed + 1
-    x_all = np.vstack(chunks).astype(np.float64)
-    pool = torch.tensor(x_all, device=device, dtype=torch.float64)
-    bmin = artifact.get("feature_bounds_min")
-    bmax = artifact.get("feature_bounds_max")
-    if bmin is None or bmax is None:
-        bmin = x_all.min(axis=0)
-        bmax = x_all.max(axis=0)
-    return EmpiricalPriorPool(
-        pool=pool,
-        feature_names=feature_names,
-        n_templates=n_templates,
-        bounds_min=torch.tensor(bmin, device=device, dtype=torch.float64),
-        bounds_max=torch.tensor(bmax, device=device, dtype=torch.float64),
-    )
-
-
-def sample_prior_batch(
-    prior_pool: EmpiricalPriorPool,
-    n: int,
-    *,
-    generator: torch.Generator | None = None,
-) -> torch.Tensor:
-    """Draw ``n`` rows from the GPU pool; shape ``(n, n_features)``."""
-    if n <= 0:
-        raise ValueError("n must be positive")
-    n_pool = prior_pool.pool.shape[0]
-    idx = torch.randint(
-        0,
-        n_pool,
-        (n,),
-        device=prior_pool.pool.device,
-        generator=generator,
-    )
-    return prior_pool.pool[idx]
-
-
-def sample_prior_pool_unique(
-    prior_pool: EmpiricalPriorPool,
-    n: int,
-    *,
-    generator: torch.Generator | None = None,
-) -> torch.Tensor:
-    """Draw up to ``n`` unique pool rows without replacement."""
-    if n <= 0:
-        raise ValueError("n must be positive")
-    n_pool = int(prior_pool.pool.shape[0])
-    if n > n_pool:
-        raise ValueError(f"Cannot draw {n} unique rows from pool of size {n_pool}")
-    perm = torch.randperm(n_pool, device=prior_pool.pool.device, generator=generator)
-    return prior_pool.pool[perm[:n]]
-
-
 def score_kde_artifact(artifact: dict[str, Any], x: np.ndarray) -> np.ndarray:
     """Log p(x) under the sklearn KDE in artifact feature space (natural log).
 
@@ -497,21 +408,30 @@ def score_kde_artifact(artifact: dict[str, Any], x: np.ndarray) -> np.ndarray:
 
 
 class EmpiricalSedPrior:
-    """Empirical SED prior: KDE artifact + GPU sample pool, optional PriorFlows."""
+    """Empirical SED prior: its density (KDE, native flow or joint spline) and the rows drawn from it.
+
+    :meth:`sample_batch` hands out rows from a pool of ``pool_size`` and draws a new pool when it
+    runs out, because on a GPU a flow draws 65,536 rows in about twice the time it takes for 25.
+    No row is handed out twice: a posterior flow trained on a fixed pool memorizes its rows.
+    """
 
     def __init__(
         self,
         artifact: dict[str, Any],
-        pool: EmpiricalPriorPool,
         *,
+        pool_size: int,
+        device: str | torch.device = "cpu",
         path: str | Path | None = None,
     ) -> None:
+        if pool_size <= 0:
+            raise ValueError("pool_size must be positive")
         self.artifact = artifact
-        self.pool = pool
+        self.pool_size = pool_size
+        self.device = torch.device(device)
         self.path = str(path) if path is not None else None
-        # "kde" draws the pool from the frozen KDE; "flow" rebuilds it from an
-        # attached native PriorFlow (see build_pool_from_flow) and scores entropy
-        # with the same flow (native) / gaussianized_flow (transform_input).
+        # "kde" draws rows from the frozen KDE; "flow" draws them from an attached native
+        # PriorFlow and scores entropy with the same flow (native) / gaussianized_flow
+        # (transform_input).
         self.prior_source = "kde"
         # Trained PriorFlows (see bedcosmo.prior_flow.PriorFlow): native_flow models the
         # native/ILR density; gaussianized_flow models the NF-coordinate density.
@@ -520,36 +440,33 @@ class EmpiricalSedPrior:
         self.feature_names = list(artifact["feature_names"])
         self.n_templates = int(artifact["n_templates"])
         self.parameterization = artifact.get("parameterization", "weights")
+        self.bounds_min = np.asarray(artifact["feature_bounds_min"], dtype=np.float64)
+        self.bounds_max = np.asarray(artifact["feature_bounds_max"], dtype=np.float64)
+        # Evaluation sets this, so that :meth:`sample_batch` gives it rows training never saw.
+        self.held_out = False
+        self._pool = torch.empty(
+            (0, len(self.feature_names)), device=self.device, dtype=torch.float64
+        )
 
     @classmethod
-    def from_joint_path(cls, path, *, pool_size, pool_seed=7, device="cpu"):
-        """Load the pattern-preserving NF and populate physical coefficient rows."""
+    def from_joint_path(cls, path, *, pool_size, device="cpu"):
+        """Load the pattern-preserving NF over physical coefficient rows."""
         from .joint_prior_flow import JointPriorFlow
 
-        if pool_size <= 0:
-            raise ValueError("pool_size must be positive")
         path = Path(path).resolve()
         flow = JointPriorFlow.load(path)
         names = flow.metadata["feature_names"]
         k = len(names) - 2
-        rows = flow.sample(int(pool_size), seed=int(pool_seed))
-        lower = np.r_[np.zeros(k), flow.metadata["lower"]]
-        upper = np.r_[np.ones(k), flow.metadata["upper"]]
-        pool = EmpiricalPriorPool(
-            pool=torch.tensor(rows, device=device, dtype=torch.float64),
-            feature_names=names,
-            n_templates=k,
-            bounds_min=torch.tensor(lower, device=device, dtype=torch.float64),
-            bounds_max=torch.tensor(upper, device=device, dtype=torch.float64),
-        )
         artifact = {
             "parameterization": "weights",
             "feature_names": names,
             "n_templates": k,
+            "feature_bounds_min": np.r_[np.zeros(k), flow.metadata["lower"]],
+            "feature_bounds_max": np.r_[np.ones(k), flow.metadata["upper"]],
             "metadata": {"build_provenance": flow.metadata["build_provenance"]},
         }
-        result = cls(artifact, pool, path=path)
-        result.native_flow = flow
+        result = cls(artifact, pool_size=pool_size, device=device, path=path)
+        result.native_flow = flow.to(result.device)
         result.prior_source = "flow"
         return result
 
@@ -559,21 +476,13 @@ class EmpiricalSedPrior:
         kde_path: str | Path,
         *,
         pool_size: int,
-        pool_seed: int = 7,
         device: str | torch.device = "cpu",
     ) -> EmpiricalSedPrior:
-        """Load a KDE joblib and build the GPU prior pool."""
+        """Load a KDE joblib."""
         path = Path(os.path.expandvars(os.path.expanduser(str(kde_path)))).resolve()
         if not path.is_file():
             raise FileNotFoundError(f"KDE artifact not found: {path}")
-        artifact = load_sed_prior_kde(path)
-        pool = build_gpu_prior_pool(
-            artifact,
-            int(pool_size),
-            seed=int(pool_seed),
-            device=device,
-        )
-        return cls(artifact, pool, path=path)
+        return cls(load_sed_prior_kde(path), pool_size=pool_size, device=device, path=path)
 
     def attach_flow(self, flow: Any) -> None:
         """Attach a trained ``PriorFlow``; dispatched on its ``space`` attribute.
@@ -584,9 +493,9 @@ class EmpiricalSedPrior:
         """
         space = getattr(flow, "space", None)
         if space == SPACE_NATIVE:
-            self.native_flow = flow
+            self.native_flow = flow.to(self.device)
         elif space == SPACE_GAUSSIANIZED:
-            self.gaussianized_flow = flow
+            self.gaussianized_flow = flow.to(self.device)
         else:
             raise ValueError(f"PriorFlow has unknown space {space!r}")
 
@@ -604,15 +513,8 @@ class EmpiricalSedPrior:
         """True when the native flow (not the KDE) is the active prior."""
         return self.prior_source == "flow" and self.native_flow is not None
 
-    def enable_flow_prior(
-        self,
-        pool_size: int,
-        *,
-        seed: int = 7,
-        device: str | torch.device | None = None,
-        flow_dir: str | Path | None = None,
-    ) -> dict[str, Path]:
-        """Load PriorFlows from ``flow_dir`` (default: beside the KDE) and rebuild the pool.
+    def enable_flow_prior(self, flow_dir: str | Path | None = None) -> dict[str, Path]:
+        """Make the PriorFlows in ``flow_dir`` (default: beside the KDE) the prior.
 
         Requires ``ilr_flow_native.pt``. Attaches ``ilr_flow_gaussianized.pt``
         when present (needed for ``transform_input=True`` entropy). Returns the paths
@@ -638,64 +540,34 @@ class EmpiricalSedPrior:
         if gauss_path.is_file():
             self.attach_flow_from_path(gauss_path)
             loaded[SPACE_GAUSSIANIZED] = gauss_path
-        self.build_pool_from_flow(int(pool_size), seed=int(seed), device=device)
+        self.prior_source = "flow"
         return loaded
 
-    def build_pool_from_flow(
-        self,
-        pool_size: int,
-        *,
-        seed: int = 7,
-        device: str | torch.device | None = None,
-    ) -> None:
-        """Replace the GPU pool with draws from the attached native flow.
+    def draw(self, n: int, seed: int) -> torch.Tensor:
+        """Draw ``n`` rows from the density itself; shape ``(n, n_features)``.
 
-        Mirrors :func:`build_gpu_prior_pool` but samples the native ``PriorFlow``
-        instead of the KDE, and flips ``prior_source`` to ``"flow"`` so entropy is
-        scored against the same flow that generated the pool.
+        The same seed gives the same rows on the same device. Torch's global generators are
+        left as they were.
         """
-        if self.native_flow is None:
-            raise RuntimeError(
-                "build_pool_from_flow requires a native flow; call attach_flow() first."
-            )
-        if int(pool_size) <= 0:
-            raise ValueError("pool_size must be positive")
-        dev = torch.device(device) if device is not None else self.pool.pool.device
-        x = self._sample_native_flow(int(pool_size), int(seed))
-        bmin = self.artifact.get("feature_bounds_min")
-        bmax = self.artifact.get("feature_bounds_max")
-        if bmin is None or bmax is None:
-            bmin = x.min(axis=0)
-            bmax = x.max(axis=0)
-        pool = torch.tensor(x, device=dev, dtype=torch.float64)
-        self.pool = EmpiricalPriorPool(
-            pool=pool,
-            feature_names=list(self.pool.feature_names),
-            n_templates=int(self.pool.n_templates),
-            bounds_min=torch.tensor(bmin, device=dev, dtype=torch.float64),
-            bounds_max=torch.tensor(bmax, device=dev, dtype=torch.float64),
-        )
-        self.prior_source = "flow"
+        cuda = [self.device] if self.device.type == "cuda" else []
+        with torch.random.fork_rng(devices=cuda):  # the flows seed the global generators
+            if self.uses_flow_prior():
+                rows = self._sample_native_flow(n, seed)
+            else:
+                rows = sample_sed_prior(self.artifact, n, seed=seed)
+        return torch.tensor(rows, device=self.device, dtype=torch.float64)
 
     def _sample_native_flow(self, n: int, seed: int) -> np.ndarray:
-        """``n`` native-flow rows, redrawn until inside the artifact's training support if it has one."""
-        bmin = self.artifact.get("feature_bounds_min")
-        bmax = self.artifact.get("feature_bounds_max")
-        if bmin is None or bmax is None:
-            return self.native_flow.sample(n, seed=seed).astype(np.float64)
+        """``n`` native-flow rows, redrawn until inside the training support."""
+        rng = np.random.default_rng(seed)
         accepted: list[np.ndarray] = []
         n_accepted = 0
         attempt = 0
         while n_accepted < n and attempt < 100:
-            remaining = n - n_accepted
-            candidates = self.native_flow.sample(
-                max(1024, 2 * remaining), seed=seed + attempt
-            ).astype(np.float64)
-            inside = np.all((candidates >= bmin) & (candidates <= bmax), axis=1)
-            if np.any(inside):
-                kept = candidates[inside][:remaining]
-                accepted.append(kept)
-                n_accepted += len(kept)
+            rows = self.native_flow.sample(n - n_accepted, seed=int(rng.integers(2**31)))
+            inside = np.all((rows >= self.bounds_min) & (rows <= self.bounds_max), axis=1)
+            accepted.append(rows[inside])
+            n_accepted += int(inside.sum())
             attempt += 1
         if n_accepted < n:
             raise RuntimeError(
@@ -703,6 +575,19 @@ class EmpiricalSedPrior:
                 f"training support: accepted {n_accepted}/{n} after {attempt} batches"
             )
         return np.concatenate(accepted, axis=0)
+
+    def sample_batch(self, n: int) -> torch.Tensor:
+        """The pool's next ``n`` rows, never handed out before; shape ``(n, n_features)``.
+
+        A new pool's seed comes from torch's global CPU generator: even for training, odd when
+        ``held_out``. Runs and evals both default to seed 1, so they could draw the same pools.
+        """
+        missing = n - len(self._pool)
+        if missing > 0:
+            seed = 2 * int(torch.randint(2**30, ())) + self.held_out
+            self._pool = torch.cat([self._pool, self.draw(max(missing, self.pool_size), seed)])
+        rows, self._pool = self._pool[:n], self._pool[n:]
+        return rows
 
     def log_prob_gaussianized_from_native(
         self,
@@ -793,39 +678,6 @@ class EmpiricalSedPrior:
                     )
 
         return log_prob_all.reshape(batch_shape)
-
-    def sample_batch(
-        self,
-        n: int,
-        *,
-        generator: torch.Generator | None = None,
-    ) -> torch.Tensor:
-        """Draw ``n`` rows from the GPU pool; shape ``(n, n_features)``."""
-        return sample_prior_batch(self.pool, n, generator=generator)
-
-    def sample_unique(
-        self,
-        n: int,
-        *,
-        generator: torch.Generator | None = None,
-    ) -> torch.Tensor:
-        """Draw up to ``n`` unique pool rows without replacement."""
-        return sample_prior_pool_unique(self.pool, n, generator=generator)
-
-    def sample_fresh(self, n: int) -> torch.Tensor:
-        """Draw ``n`` new rows from the prior itself rather than the pool; shape ``(n, n_features)``.
-
-        The pool is a fixed set of rows that training reuses for speed. This samples the
-        distribution the pool came from (joint spline, native flow or KDE), on the CPU. The
-        seed comes from torch's global generator, whose state the draw leaves alone otherwise.
-        """
-        seed = int(torch.randint(2**31, ()))
-        with torch.random.fork_rng(devices=[]):  # the flows seed the global generator
-            if self.uses_flow_prior():
-                rows = self._sample_native_flow(n, seed)
-            else:
-                rows = sample_sed_prior(self.artifact, n, seed=seed)
-        return torch.tensor(rows, device=self.pool.pool.device, dtype=torch.float64)
 
     def rows_to_param_dict(
         self,

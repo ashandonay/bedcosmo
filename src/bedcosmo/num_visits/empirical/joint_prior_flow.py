@@ -10,6 +10,7 @@ import numpy as np
 from scipy.special import expit
 
 VERSION = "joint_pattern_flow_v1"
+BATCH_ROWS = 2**17  # rows per flow call; a GPU call costs about the same up to 1e4 rows
 
 
 def encode_rows(rows, lower, upper):
@@ -87,6 +88,14 @@ class JointPriorFlow:
         self.patterns = metadata["patterns"]
         self.probabilities = metadata["counts"] / np.sum(metadata["counts"])
         self.lookup = {tuple(p): i for i, p in enumerate(self.patterns)}
+        self.device = "cpu"
+
+    def to(self, device):
+        """Move the face flows to ``device``. Rows still go in and out as numpy arrays."""
+        for group in self.groups.values():
+            group["flow"].to(device)
+        self.device = device
+        return self
 
     def sample(self, n, *, seed=0):
         import torch
@@ -106,10 +115,10 @@ class JointPriorFlow:
             group["flow"].eval()
             indices = np.flatnonzero(selected)
             with torch.no_grad():
-                for start in range(0, len(indices), 2048):
-                    idx = indices[start : start + 2048]
-                    context = torch.as_tensor(masks[idx], dtype=torch.float32)
-                    latent = group["flow"](context).sample().numpy()
+                for start in range(0, len(indices), BATCH_ROWS):
+                    idx = indices[start : start + BATCH_ROWS]
+                    context = torch.as_tensor(masks[idx], dtype=torch.float32, device=self.device)
+                    latent = group["flow"](context).sample().cpu().numpy()
                     latent = latent * group["std"] + group["mu"]
                     output[idx] = decode_rows(
                         latent, masks[idx], self.metadata["lower"], self.metadata["upper"]
@@ -148,16 +157,18 @@ class JointPriorFlow:
             group = self.groups[int(m)]
             group["flow"].eval()
             with torch.no_grad():
-                for start in range(0, len(indices), 2048):
-                    idx = indices[start : start + 2048]
+                for start in range(0, len(indices), BATCH_ROWS):
+                    idx = indices[start : start + BATCH_ROWS]
                     features, jac = encode_rows(
                         rows[idx], self.metadata["lower"], self.metadata["upper"]
                     )
                     latent = torch.as_tensor(
-                        (features - group["mu"]) / group["std"], dtype=torch.float32
+                        (features - group["mu"]) / group["std"],
+                        dtype=torch.float32,
+                        device=self.device,
                     )
-                    context = torch.as_tensor(masks[idx], dtype=torch.float32)
-                    score = group["flow"](context).log_prob(latent).numpy()
+                    context = torch.as_tensor(masks[idx], dtype=torch.float32, device=self.device)
+                    score = group["flow"](context).log_prob(latent).cpu().numpy()
                     result[idx] = (
                         score
                         - np.log(group["std"]).sum()
@@ -187,18 +198,20 @@ class JointPriorFlow:
                 continue
             values = np.empty((len(indices), m + 1))
             with torch.no_grad():
-                for start in range(0, len(indices), 2048):
-                    idx = indices[start : start + 2048]
+                for start in range(0, len(indices), BATCH_ROWS):
+                    idx = indices[start : start + BATCH_ROWS]
                     features, jac = encode_rows(
                         rows[idx], self.metadata["lower"], self.metadata["upper"]
                     )
                     x = torch.as_tensor(
-                        (features - group["mu"]) / group["std"], dtype=torch.float32
+                        (features - group["mu"]) / group["std"],
+                        dtype=torch.float32,
+                        device=self.device,
                     )
-                    context = torch.as_tensor(masks[idx], dtype=torch.float32)
+                    context = torch.as_tensor(masks[idx], dtype=torch.float32, device=self.device)
                     z, ladj = group["flow"](context).transform.call_and_ladj(x)
-                    values[start : start + len(idx)] = z.numpy()
-                    jacobian[idx] = jac - np.log(group["std"]).sum() + ladj.numpy()
+                    values[start : start + len(idx)] = z.cpu().numpy()
+                    jacobian[idx] = jac - np.log(group["std"]).sum() + ladj.cpu().numpy()
             groups[m] = values
         return ids, groups, jacobian
 
@@ -229,11 +242,13 @@ class JointPriorFlow:
                 raise ValueError("Gaussian group has invalid shape or non-finite coordinates")
             group = self.groups[m]
             with torch.no_grad():
-                for start in range(0, len(indices), 2048):
-                    idx = indices[start : start + 2048]
-                    z = torch.as_tensor(values[start : start + len(idx)], dtype=torch.float32)
-                    context = torch.as_tensor(masks[idx], dtype=torch.float32)
-                    x = group["flow"](context).transform.inv(z).numpy()
+                for start in range(0, len(indices), BATCH_ROWS):
+                    idx = indices[start : start + BATCH_ROWS]
+                    z = torch.as_tensor(
+                        values[start : start + len(idx)], dtype=torch.float32, device=self.device
+                    )
+                    context = torch.as_tensor(masks[idx], dtype=torch.float32, device=self.device)
+                    x = group["flow"](context).transform.inv(z).cpu().numpy()
                     rows[idx] = decode_rows(
                         x * group["std"] + group["mu"],
                         masks[idx],
@@ -241,6 +256,12 @@ class JointPriorFlow:
                         self.metadata["upper"],
                     )
         return rows
+
+    def central_row(self):
+        """The Gaussian origin of the most common continuous pattern: one typical galaxy."""
+        pattern = np.argmax(np.where(self.metadata["atomic"], 0, self.probabilities))
+        m = int(self.patterns[pattern].sum())
+        return self.degaussianize([pattern], {m: np.zeros((1, m + 1))})[0]
 
     def save(self, path):
         import torch

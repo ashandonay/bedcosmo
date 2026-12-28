@@ -28,7 +28,6 @@ from pyro import distributions as dist
 
 from bedcosmo.base import BaseExperiment
 from bedcosmo.pyro_oed_src import LikelihoodDataset, transform_input_standard_normal_log_prob
-from bedcosmo.num_visits.empirical.sed_prior import EmpiricalPriorPool
 from bedcosmo.num_visits.empirical.sed_prior import EmpiricalSedPrior
 from bedcosmo.transform import Bijector
 
@@ -421,21 +420,9 @@ def _tiny_kde_artifact(rng: np.random.Generator) -> dict:
         "n_templates": 2,
         "kde": kde,
         "scaler": scaler,
+        "feature_bounds_min": x.min(axis=0),
+        "feature_bounds_max": x.max(axis=0),
     }
-
-
-def _make_empirical_sed_prior(artifact: dict, pool_size: int = 200) -> EmpiricalSedPrior:
-    rng = np.random.default_rng(0)
-    names = list(artifact["feature_names"])
-    x = rng.normal(size=(pool_size, len(names)))
-    pool = EmpiricalPriorPool(
-        pool=torch.tensor(x, dtype=torch.float64),
-        feature_names=names,
-        n_templates=int(artifact["n_templates"]),
-        bounds_min=torch.tensor(x.min(axis=0), dtype=torch.float64),
-        bounds_max=torch.tensor(x.max(axis=0), dtype=torch.float64),
-    )
-    return EmpiricalSedPrior(artifact, pool)
 
 
 class _EmpiricalKDEStub:
@@ -446,7 +433,7 @@ class _EmpiricalKDEStub:
         self.device = "cpu"
         self.transform_input = False
         self.cosmo_params = list(artifact["feature_names"])
-        self.sed_prior = _make_empirical_sed_prior(artifact)
+        self.sed_prior = EmpiricalSedPrior(artifact, pool_size=200)
         self.designs = torch.zeros(1, 1, dtype=torch.float64)
 
 
@@ -504,7 +491,7 @@ class _EmpiricalKDETransformStub(_Stub):
         )
         self.name = "num_visits"
         self.cosmo_params = list(artifact["feature_names"])
-        self.sed_prior = _make_empirical_sed_prior(artifact)
+        self.sed_prior = EmpiricalSedPrior(artifact, pool_size=200)
         x = torch.tensor(
             rng.normal(size=(500, len(self.cosmo_params))),
             dtype=torch.float64,
@@ -627,7 +614,7 @@ class _EmpiricalFlowTransformStub(_Stub):
         self.init_designs()
         self.name = "num_visits"
         self.cosmo_params = list(artifact["feature_names"])
-        self.sed_prior = _make_empirical_sed_prior(artifact)
+        self.sed_prior = EmpiricalSedPrior(artifact, pool_size=200)
         x = rng.normal(size=(400, len(self.cosmo_params)))
         native = train_prior_flow(
             x,

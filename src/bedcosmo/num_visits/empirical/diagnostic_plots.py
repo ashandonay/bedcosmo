@@ -67,7 +67,6 @@ from .paths import (
     get_prior_build_dir,
     resolve_desi_dir,
 )
-from .sed_prior import sample_prior_batch
 from .simplex import clr_to_weights, prior_clr_feature_names
 
 DEFAULT_INACTIVE_WEIGHT_THRESHOLD = 1e-4
@@ -158,12 +157,7 @@ def z_cutoff_from_prior(build: PriorBuild) -> float | None:
     return float(z_min) if z_min is not None else None
 
 
-def load_experiment_configs(
-    *,
-    kde_path: Path,
-    pool_size: int,
-    pool_seed: int,
-) -> tuple[dict, dict]:
+def load_experiment_configs(kde_path: Path) -> tuple[dict, dict]:
     prior_path = get_experiment_config_path("num_visits", "prior_args_empirical.yaml")
     design_path = get_experiment_config_path("num_visits", "design_args.yaml")
     with open(prior_path) as f:
@@ -172,8 +166,6 @@ def load_experiment_configs(
         design_args = yaml.safe_load(f)
     design_args["input_type"] = "nominal"
     prior_args["prior_dir"] = str(kde_path.parent.resolve())
-    prior_args["prior_pool_size"] = pool_size
-    prior_args["prior_pool_seed"] = pool_seed
     return prior_args, design_args
 
 
@@ -929,11 +921,7 @@ def run_sed_examples(args: argparse.Namespace) -> None:
     print(f"Prior dir: {build.prior_dir}")
     print(f"Output dir: {outdir}")
 
-    prior_args, design_args = load_experiment_configs(
-        kde_path=kde_path,
-        pool_size=args.prior_pool_size,
-        pool_seed=args.prior_pool_seed,
-    )
+    prior_args, design_args = load_experiment_configs(kde_path)
 
     exp = NumVisits(
         prior_args=prior_args,
@@ -944,17 +932,12 @@ def run_sed_examples(args: argparse.Namespace) -> None:
         transform_input=False,
         verbose=True,
     )
-    if exp.prior_pool is None:
-        raise RuntimeError("NumVisits did not initialize an empirical prior pool")
 
     print(f"NumVisits empirical prior: {exp.prior_kde_path}")
     print(f"  parameterization: {exp._prior_parameterization}")
     print(f"  feature_names: {exp.prior_feature_names}")
-    print(f"  prior pool: {exp.prior_pool.pool.shape[0]} rows on {exp.device}")
 
-    generator = torch.Generator(device=exp.device)
-    generator.manual_seed(args.seed)
-    rows = sample_prior_batch(exp.prior_pool, args.n_samples, generator=generator)
+    rows = exp.sed_prior.draw(args.n_samples, args.seed)
 
     with torch.no_grad():
         a, log_s, z = exp._empirical_rows_to_physical(rows, ())
@@ -1020,11 +1003,7 @@ def run_mag_leakage(args: argparse.Namespace) -> None:
     rows_np = sample_sed_prior(artifact, args.n_samples, seed=args.seed)
     training_a_raw = get_raw_training_weights(artifact)
 
-    prior_args, design_args = load_experiment_configs(
-        kde_path=kde_path,
-        pool_size=args.prior_pool_size,
-        pool_seed=args.seed,
-    )
+    prior_args, design_args = load_experiment_configs(kde_path)
     exp = NumVisits(
         prior_args=prior_args,
         design_args=design_args,
@@ -1159,8 +1138,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_all.add_argument("--z-cutoff", type=float, default=None)
     p_all.add_argument("--low-z-max", type=float, default=0.15, dest="low_z_max")
     add_redrock_zwarn_arguments(p_all)
-    p_all.add_argument("--prior-pool-size", type=int, default=4096)
-    p_all.add_argument("--prior-pool-seed", type=int, default=7)
     p_all.add_argument("--device", default="cpu")
     p_all.set_defaults(func=run_all)
 
@@ -1249,18 +1226,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sed.add_argument("--n-samples", type=int, default=12)
     p_sed.add_argument("--seed", type=int, default=7)
-    p_sed.add_argument(
-        "--prior-pool-size",
-        type=int,
-        default=4096,
-        help="Prior pool size passed to NumVisits.",
-    )
-    p_sed.add_argument(
-        "--prior-pool-seed",
-        type=int,
-        default=7,
-        help="Seed used when building the NumVisits prior pool.",
-    )
     p_sed.add_argument("--device", default="cpu")
     p_sed.set_defaults(func=run_sed_examples)
 
@@ -1287,12 +1252,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_mag.add_argument("--device", default="cpu")
-    p_mag.add_argument(
-        "--prior-pool-size",
-        type=int,
-        default=4096,
-        help="Passed to NumVisits init (keeps config consistent).",
-    )
     p_mag.set_defaults(func=run_mag_leakage)
 
     return parser

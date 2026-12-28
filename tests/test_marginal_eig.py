@@ -5,35 +5,6 @@ import pytest
 import torch
 
 from bedcosmo.evaluate import Evaluator
-from bedcosmo.num_visits.empirical.sed_prior import (
-    EmpiricalPriorPool,
-    sample_prior_batch,
-    sample_prior_pool_unique,
-)
-
-
-def _dummy_pool(n_pool: int = 100) -> EmpiricalPriorPool:
-    pool = torch.arange(n_pool * 3, dtype=torch.float64).reshape(n_pool, 3)
-    return EmpiricalPriorPool(
-        pool=pool,
-        feature_names=["f1", "log_c_scale", "z"],
-        n_templates=1,
-        bounds_min=pool.min(dim=0).values,
-        bounds_max=pool.max(dim=0).values,
-    )
-
-
-def test_sample_prior_pool_unique_no_replacement():
-    pool = _dummy_pool(50)
-    rows = sample_prior_pool_unique(pool, 50, generator=torch.Generator().manual_seed(0))
-    assert rows.shape == (50, 3)
-    assert len(torch.unique(rows, dim=0)) == 50
-
-
-def test_sample_prior_batch_allows_duplicates():
-    pool = _dummy_pool(10)
-    rows = sample_prior_batch(pool, 100, generator=torch.Generator().manual_seed(0))
-    assert len(torch.unique(rows, dim=0)) < 100
 
 
 def test_marginal_prior_sample_count_matches_posterior_mc():

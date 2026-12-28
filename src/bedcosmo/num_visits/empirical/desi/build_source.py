@@ -228,7 +228,6 @@ def write_prior_args(
         "template_norm_max": float(norm_max),
         "flux_unit_scale": 1.0e-17,
         "prior_pool_size": 65536,
-        "prior_pool_seed": 7,
         "constraints": {},
     }
     path.write_text(yaml.safe_dump(config, sort_keys=False))

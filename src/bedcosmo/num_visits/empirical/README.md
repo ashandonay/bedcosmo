@@ -320,7 +320,7 @@ that the parameter file exists under that build's `templates/` directory.
 | `eazy/reduced/` | EAZY reduced-template search, family discovery, diagnostics, and prior construction; see [`eazy/reduced/README.md`](eazy/reduced/README.md) |
 | `diagnostic_plots.py` | Post-build KDE/NumVisits diagnostics |
 | `diagnose_transform_input.py` | NumVisits `transform_input` triangle diagnostics |
-| `sed_prior.py` | Empirical prior: GPU pool, sampling, log-density scoring, artifact snapshotting, and `density_type` selection (`kde` / `flow`) |
+| `sed_prior.py` | Empirical prior: sampling, log-density scoring, artifact snapshotting, and `density_type` selection (`kde` / `flow`) |
 | `simplex.py` | Weight ↔ CLR ↔ ILR maps + parameterization dispatch (numpy + torch) |
 | `templates.py` | Materialize EAZY banks and load any EAZY-compatible component bank |
 
@@ -400,7 +400,7 @@ empirical/build_prior.py --source eazy --method kde
 diagnostic_plots.py all         →  diagnostics/{clr_triangle,redshift_histograms,...}/
 eazy/run_healpix_diagnostic_plots.sh → per-patch fit triangles (optional; skipped during build)
         ↓
-NumVisits (empirical)           →  GPU prior pool → SED → LSST magnitudes
+NumVisits (empirical)           →  prior rows (each used once) → SED → LSST magnitudes
 ```
 
 **Selection cuts (fit):** `SPECTYPE == GALAXY`, `ZWARN == 0`, default **`z >= 0.01`** (`--z-min`, `--no-z-min` to disable).
@@ -597,12 +597,12 @@ a, log_s, z = samples_to_coeffs(x, n, parameterization="ilr")
 
 ## Step 3: Prior normalizing flow (`train_sed_prior_flow.py`)
 
-The optional ILR configuration uses `density_type: flow`: the empirical prior
-pool is drawn from a trained zuko NSF rather than directly from the KDE. Train
+The optional ILR configuration uses `density_type: flow`: the prior rows
+are drawn from a trained zuko NSF rather than directly from the KDE. Train
 both spaces from the same native KDE artifact and save them beside it:
 
-- **`native`** models the native ILR/scale/redshift rows. It supplies the GPU
-  prior-pool samples and scores the prior when `transform_input: false`.
+- **`native`** models the native ILR/scale/redshift rows. It supplies the
+  prior rows and scores the prior when `transform_input: false`.
 - **`gaussianized`** models those same rows after the production joint
   Gaussianizer, `y = T(x)`. It supplies the prior density used by BED when
   `transform_input: true`, when that ILR configuration enables input transformation.
@@ -1047,9 +1047,9 @@ it does not submit training, alter prior builds, or update MLflow. It audits
 frozen run artifacts directly from the local tracking directory, avoiding
 tracking-client calls that could write metadata. `production_audit.json`
 records the KDE object's actual kernel/bandwidth, parameterization, source,
-training count, snapshot hash, and prior-pool initialization log evidence when
+training count, snapshot hash, and prior initialization log evidence when
 available. A configured flow backend means the frozen native prior flow
-supplies the actual prior pool; the KDE is its target distribution. The flow
+supplies the actual prior rows; the KDE is its target distribution. The flow
 approximation itself is not evaluated by this coefficient-KDE comparison.
 
 The fixed outer protocol uses random seeds 503, 811, and 1297 for 80/20
@@ -1159,7 +1159,7 @@ flow for each active count; singleton patterns retain exact point masses.
 Gaussianization is internal to this posterior with `transform_input: true`,
 and `target_params` must include the complete row. A fixed visits/magnitude
 normalization conditions the networks; it does not alter parameter densities.
-The prior is sampled from its saved NF into the GPU pool, and both prior and
+The prior is sampled from its saved NF, and both prior and
 posterior are scored in the same physical mixed measure for joint EIG. The
 continuous k-NN marginal-EIG estimator is unsupported for this backend.
 Frozen source artifacts live under each run's `artifacts/empirical/`;
@@ -1196,7 +1196,7 @@ Fields that already start with `prior_` accept a short form (`--prior-pool-size`
 `prior_pool_size`).
 With the ILR `density_type: flow` configuration, the trained flows are
 snapshotted into the run's `artifacts/empirical/` alongside the KDE. The native
-flow drives the prior pool; the density is scored by the native flow without
+flow supplies the prior rows; the density is scored by the native flow without
 input transformation or by the gaussianized flow with `transform_input: true`.
 Set `density_type: kde` for the pre-flow KDE baseline. See [Step
 3](#step-3-prior-normalizing-flow-train_sed_prior_flowpy) to train and validate both flow
@@ -1210,7 +1210,7 @@ input_transform_type: joint              # use build-prior gaussianizer joint bl
 logit_flow_scale: 8.0                    # unused when all params are joint-transformed
 ```
 
-For empirical runs, **`param_bijector` is loaded from the KDE artifact** (`build_prior` gaussianizer), not rebuilt from GPU pool samples at train init. Checkpoints still store `bijector_state` for resume/eval. Eval never refits the bijector.
+For empirical runs, **`param_bijector` is loaded from the KDE artifact** (`build_prior` gaussianizer), not rebuilt from prior samples at train init. Checkpoints still store `bijector_state` for resume/eval. Eval never refits the bijector.
 
 `NumVisits` decodes ILR rows → CLR → simplex \(a_k\) → `_calculate_magnitudes`. Rebuild the KDE after changing parameterization or `feature_names`.
 

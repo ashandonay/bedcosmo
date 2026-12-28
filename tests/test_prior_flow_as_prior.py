@@ -1,7 +1,7 @@
 """Tests for the native PriorFlow acting as the empirical prior sampler + density.
 
 Covers Path-B "flow as prior" wiring: PriorFlow.sample() (native only),
-EmpiricalSedPrior.enable_flow_prior / build_pool_from_flow / uses_flow_prior / sample_fresh,
+EmpiricalSedPrior.enable_flow_prior / uses_flow_prior / draw / sample_batch,
 and log_prob_gaussianized_from_native (production transform_input entropy path).
 """
 
@@ -11,11 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from bedcosmo.num_visits.empirical.sed_prior import (
-    EmpiricalPriorPool,
-    EmpiricalSedPrior,
-    build_gpu_prior_pool,
-)
+from bedcosmo.num_visits.empirical.sed_prior import EmpiricalSedPrior
 from bedcosmo.prior_flow import (
     SPACE_GAUSSIANIZED,
     SPACE_NATIVE,
@@ -41,17 +37,18 @@ def _tiny_flow(space: str, seed: int = 0):
     )
 
 
-def _prior_with_pool(n: int = 200, seed: int = 1) -> EmpiricalSedPrior:
-    rng = np.random.default_rng(seed)
-    x = rng.normal(size=(n, len(FEATURES)))
-    pool = EmpiricalPriorPool(
-        pool=torch.tensor(x, dtype=torch.float64),
-        feature_names=list(FEATURES),
-        n_templates=2,
-        bounds_min=torch.tensor(x.min(axis=0), dtype=torch.float64),
-        bounds_max=torch.tensor(x.max(axis=0), dtype=torch.float64),
+def _prior(lower: float = 0.0, upper: float = 6.0, device="cpu", **artifact) -> EmpiricalSedPrior:
+    return EmpiricalSedPrior(
+        {
+            "feature_names": list(FEATURES),
+            "n_templates": 2,
+            "feature_bounds_min": np.full(len(FEATURES), lower),
+            "feature_bounds_max": np.full(len(FEATURES), upper),
+            **artifact,
+        },
+        pool_size=200,
+        device=device,
     )
-    return EmpiricalSedPrior({"feature_names": list(FEATURES), "n_templates": 2}, pool)
 
 
 def test_sample_shape_and_finite():
@@ -105,96 +102,103 @@ def test_flow_on_gpu_matches_cpu():
     np.testing.assert_allclose(pf.log_prob(x.numpy()), lp_cpu.numpy(), atol=1e-4)
 
 
-def test_build_pool_from_flow_flips_source_and_samples():
-    pf = _tiny_flow(SPACE_NATIVE)
-    prior = _prior_with_pool()
-    assert not prior.uses_flow_prior()
-    prior.attach_flow(pf)
-    assert not prior.uses_flow_prior()  # attached but source still "kde"
-    prior.build_pool_from_flow(300, seed=2)
-    assert prior.uses_flow_prior()
-    assert tuple(prior.pool.pool.shape) == (300, len(FEATURES))
-    assert prior.pool.feature_names == FEATURES
-    assert tuple(prior.sample_batch(32).shape) == (32, len(FEATURES))
-
-
-def test_build_pool_from_flow_requires_native_flow():
-    prior = _prior_with_pool()
-    with pytest.raises(RuntimeError, match="native flow"):
-        prior.build_pool_from_flow(100)
-
-
-def test_build_pool_from_flow_rejects_samples_outside_training_support():
+def test_native_flow_rows_outside_training_support_are_redrawn():
     class StubNativeFlow:
         space = SPACE_NATIVE
+
+        def to(self, device):
+            return self
 
         @staticmethod
         def sample(n, *, seed):
             del seed
-            values = np.resize(np.array([-0.5, 0.5, 1.5]), n)
+            values = np.resize(np.array([0.5, -0.5, 1.5]), n)
             return np.repeat(values[:, None], len(FEATURES), axis=1)
 
-    prior = _prior_with_pool()
-    prior.artifact["feature_bounds_min"] = np.zeros(len(FEATURES))
-    prior.artifact["feature_bounds_max"] = np.ones(len(FEATURES))
+    prior = _prior(0.0, 1.0)
     prior.attach_flow(StubNativeFlow())
-    prior.build_pool_from_flow(100, seed=2)
-    samples = prior.pool.pool.numpy()
-    assert samples.shape == (100, len(FEATURES))
-    assert np.all(samples >= 0.0)
-    assert np.all(samples <= 1.0)
+    prior.prior_source = "flow"
+    rows = prior.draw(100, seed=2)
+    assert rows.shape == (100, len(FEATURES))
+    assert (rows == 0.5).all()
 
 
-def _kde_prior() -> EmpiricalSedPrior:
+def _kde_prior(device="cpu") -> EmpiricalSedPrior:
     from sklearn.neighbors import KernelDensity
     from sklearn.preprocessing import StandardScaler
 
     x = np.random.default_rng(3).normal(size=(300, len(FEATURES)))
     scaler = StandardScaler().fit(x)
     kde = KernelDensity(bandwidth=0.4).fit(scaler.transform(x))
-    artifact = {
-        "feature_names": list(FEATURES),
-        "n_templates": 2,
-        "parameterization": "ilr",
-        "kde": kde,
-        "scaler": scaler,
-    }
-    return EmpiricalSedPrior(artifact, build_gpu_prior_pool(artifact, 200))
+    return _prior(-3.0, 3.0, device, parameterization="ilr", kde=kde, scaler=scaler)
 
 
-def _native_flow_prior() -> EmpiricalSedPrior:
-    prior = _prior_with_pool()
-    prior.artifact["feature_bounds_min"] = np.full(len(FEATURES), 2.0)
-    prior.artifact["feature_bounds_max"] = np.full(len(FEATURES), 5.0)
+def _native_flow_prior(device="cpu") -> EmpiricalSedPrior:
+    prior = _prior(2.0, 5.0, device)
     prior.attach_flow(_tiny_flow(SPACE_NATIVE))
-    prior.build_pool_from_flow(200, seed=2)
+    assert not prior.uses_flow_prior()  # attached but source still "kde"
+    prior.prior_source = "flow"
     return prior
 
 
-@pytest.mark.parametrize("make_prior", [_kde_prior, _native_flow_prior])
-def test_sample_fresh_draws_new_rows_from_the_pools_density(make_prior):
-    prior = make_prior()
-    torch.manual_seed(0)
-    first, second = prior.sample_fresh(5000), prior.sample_fresh(5000)
-    after = torch.rand(3)
-    rows = torch.cat([prior.pool.pool, first, second])
-    assert len(torch.unique(rows, dim=0)) == len(rows)
-    if prior.uses_flow_prior():
-        assert first.min() >= 2.0 and first.max() <= 5.0
-    # Same density as the pool: means agree within 5 standard errors of the 200-row pool.
-    pool = prior.pool.pool
-    assert ((first.mean(0) - pool.mean(0)).abs() < 5 * pool.std(0) / len(pool) ** 0.5).all()
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda", marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+    ),
+]
 
-    # Reproducible from the global seed, and each call takes only its own seed from that stream.
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("make_prior", [_kde_prior, _native_flow_prior])
+def test_sample_batch_never_repeats_a_row(make_prior, device):
+    """Across pool refills, part-used pools and requests larger than the pool (200 rows)."""
+    prior = make_prior(device)
+    sizes = [1, 150, 150, 1000, 0, 60]
     torch.manual_seed(0)
-    assert torch.equal(prior.sample_fresh(5000), first)
+    batches = [prior.sample_batch(n) for n in sizes]
+    assert [len(b) for b in batches] == sizes
+    rows = torch.cat(batches)
+    assert rows.device.type == device and rows.dtype == torch.float64
+    assert len(torch.unique(rows, dim=0)) == len(rows)
+    lower, upper = torch.tensor([prior.bounds_min, prior.bounds_max], device=device)
+    assert ((rows >= lower) & (rows <= upper)).all()
+
+    # Reproducible from the global seed, which another seed changes.
+    again, other = make_prior(device), make_prior(device)
     torch.manual_seed(0)
-    torch.randint(2**31, (2,))
-    assert torch.equal(torch.rand(3), after)
+    assert torch.equal(torch.cat([again.sample_batch(n) for n in sizes]), rows)
+    torch.manual_seed(1)
+    assert not torch.isin(other.sample_batch(200), rows).any()
+
+
+@pytest.mark.parametrize("make_prior", [_kde_prior, _native_flow_prior])
+def test_held_out_rows_differ_from_training_rows_at_the_same_seed(make_prior):
+    training, evaluation = make_prior(), make_prior()
+    evaluation.held_out = True
+    torch.manual_seed(1)
+    rows = training.sample_batch(1000)
+    torch.manual_seed(1)
+    assert not torch.isin(evaluation.sample_batch(1000), rows).any()
+
+
+@pytest.mark.parametrize("device", DEVICES)
+@pytest.mark.parametrize("make_prior", [_kde_prior, _native_flow_prior])
+def test_draw_depends_only_on_its_seed(make_prior, device):
+    prior = make_prior(device)
+    torch.manual_seed(5)
+    expected = torch.rand(3), torch.rand(3, device=device)
+    torch.manual_seed(5)
+    first = prior.draw(500, seed=1)
+    assert torch.equal(torch.rand(3), expected[0])  # both global generators are left alone
+    assert torch.equal(torch.rand(3, device=device), expected[1])
+    prior.sample_batch(50)
+    assert torch.equal(prior.draw(500, seed=1), first)
+    assert not torch.isin(prior.draw(500, seed=2), first).any()
 
 
 def test_enable_flow_prior_loads_native_and_gaussianized(tmp_path):
-    """enable_flow_prior attaches both flows and rebuilds the pool from native."""
+    """enable_flow_prior attaches both flows and draws from the native one."""
     from bedcosmo.num_visits.empirical.sed_prior import SED_PRIOR_FLOW_FILENAMES
 
     flow_dir = tmp_path / "flows"
@@ -204,29 +208,29 @@ def test_enable_flow_prior_loads_native_and_gaussianized(tmp_path):
     native.save(flow_dir / SED_PRIOR_FLOW_FILENAMES[SPACE_NATIVE])
     gauss.save(flow_dir / SED_PRIOR_FLOW_FILENAMES[SPACE_GAUSSIANIZED])
 
-    prior = _prior_with_pool()
+    prior = _prior()
     # Fake a KDE path so enable_flow_prior can default flow_dir to its parent.
     prior.path = str(flow_dir / "ilr_kde.joblib")
-    loaded = prior.enable_flow_prior(250, seed=4)
+    loaded = prior.enable_flow_prior()
     assert SPACE_NATIVE in loaded
     assert SPACE_GAUSSIANIZED in loaded
     assert prior.uses_flow_prior()
     assert prior.has_native_flow()
     assert prior.has_gaussianized_flow()
-    assert tuple(prior.pool.pool.shape) == (250, len(FEATURES))
+    assert tuple(prior.sample_batch(250).shape) == (250, len(FEATURES))
 
 
 def test_enable_flow_prior_requires_native_file(tmp_path):
-    prior = _prior_with_pool()
+    prior = _prior()
     with pytest.raises(FileNotFoundError, match="native flow"):
-        prior.enable_flow_prior(100, flow_dir=tmp_path)
+        prior.enable_flow_prior(tmp_path)
 
 
 def test_log_prob_gaussianized_from_native_scores_at_y():
     """Production entropy path: score gaussianized flow at y = transform_fn(theta)."""
     native = _tiny_flow(SPACE_NATIVE, seed=2)
     gauss = _tiny_flow(SPACE_GAUSSIANIZED, seed=3)
-    prior = _prior_with_pool()
+    prior = _prior()
     prior.attach_flow(native)
     prior.attach_flow(gauss)
     prior.prior_source = "flow"
@@ -246,7 +250,7 @@ def test_log_prob_gaussianized_from_native_scores_at_y():
 
 
 def test_log_prob_gaussianized_from_native_requires_gaussianized_flow():
-    prior = _prior_with_pool()
+    prior = _prior()
     prior.attach_flow(_tiny_flow(SPACE_NATIVE))
     x = torch.zeros(4, len(FEATURES), dtype=torch.float64)
     with pytest.raises(RuntimeError, match="gaussianized flow"):
@@ -254,7 +258,7 @@ def test_log_prob_gaussianized_from_native_requires_gaussianized_flow():
 
 
 def test_use_flow_requires_native_flow_attached():
-    prior = _prior_with_pool()
+    prior = _prior()
     x = torch.zeros(4, len(FEATURES), dtype=torch.float64)
     with pytest.raises(RuntimeError, match="native flow"):
         prior.log_prob(x, param_names=FEATURES, use_flow=True)

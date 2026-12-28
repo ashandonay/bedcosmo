@@ -619,20 +619,12 @@ def fit_gaussianized_kde(
         bandwidth = physical.get("metadata", {}).get("bandwidth", DEFAULT_KDE_BANDWIDTH)
 
     names = list(experiment.cosmo_params)
-    y_parts: list[np.ndarray] = []
-    remaining = int(n_samples)
-    gen = torch.Generator(device=experiment.device)
-    gen.manual_seed(int(seed))
-
-    while remaining > 0:
-        n = min(int(batch_size), remaining)
-        rows = sed_prior.sample_batch(n, generator=gen)
-        with torch.no_grad():
-            y = experiment.params_to_unconstrained(rows)
-        y_parts.append(y.detach().cpu().numpy().astype(np.float64, copy=False))
-        remaining -= n
-
-    y_all = np.concatenate(y_parts, axis=0)
+    rows = sed_prior.draw(int(n_samples), int(seed))
+    with torch.no_grad():
+        y_all = torch.cat(
+            [experiment.params_to_unconstrained(batch) for batch in rows.split(batch_size)]
+        )
+    y_all = y_all.cpu().numpy().astype(np.float64, copy=False)
     kde, scaler = fit_sed_prior_kde(y_all, bandwidth=bandwidth, kernel=kernel)
 
     return {

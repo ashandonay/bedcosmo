@@ -24,11 +24,11 @@ template_source: desi8
 reduced_templates: null
 
 # Density backend:
-#   "flow" (default) -- draw the prior pool from the trained native normalizing flow and
+#   "flow" (default) -- draw the prior rows from the trained native normalizing flow and
 #           use it as the prior density for entropy (native for transform_input=False;
 #           gaussianized flow for transform_input=True).
 #           Validate both flow spaces against the selected KDE artifact before use.
-#   "kde"  -- draw the pool from the frozen KDE plug-in instead (the pre-flow baseline; set
+#   "kde"  -- draw the rows from the frozen KDE plug-in instead (the pre-flow baseline; set
 #           this for a KDE A/B comparison).
 # The flow(s) (ilr_flow_native.pt and ilr_flow_gaussianized.pt) must exist in the resolved
 # prior build dir ($SCRATCH/bedcosmo/num_visits/empirical_prior/<variant>/).
@@ -43,8 +43,7 @@ template_norm_max: 4200.0
 # Input fitted-spectrum flux-unit conversion to erg / (s cm^2 Angstrom).
 # This DESI build inherits the coadd FLUX BUNIT of 1e-17.
 flux_unit_scale: 1.0e-17
-prior_pool_size: 65536
-prior_pool_seed: 7
+prior_pool_size: 65536  # rows drawn at a time; each is used once
 
 # Optional plot-range overrides. When omitted (or only partially specified),
 # missing f_i / log_c_scale / z entries are filled for the selected K.
