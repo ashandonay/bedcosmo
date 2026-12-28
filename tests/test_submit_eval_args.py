@@ -15,7 +15,9 @@ RUN_ID = "abc123"
 @pytest.fixture
 def submit(tmp_path):
     """Run submit.sh locally with a stub torchrun; return the last command line it launched."""
-    (tmp_path / "bedcosmo" / "num_tracers" / "mlruns" / "5" / RUN_ID / "metrics").mkdir(parents=True)
+    (tmp_path / "bedcosmo" / "num_tracers" / "mlruns" / "5" / RUN_ID / "metrics").mkdir(
+        parents=True
+    )
     calls = tmp_path / "torchrun_calls"
     stub = tmp_path / "bin" / "torchrun"
     stub.parent.mkdir()
