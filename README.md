@@ -109,15 +109,17 @@ Evaluation runs automatically after train/restart/resume jobs complete. The eval
 Pass eval-specific arguments with the `--eval-` prefix:
 
 ```bash
-# Train with grid eval afterwards
-./submit.sh train num_tracers base --eval-grid --eval-param-pts 2000 --eval-feature-pts 500
+# Evaluate with fewer repeats
+./submit.sh train num_tracers base --eval-n-evals 5
 
 # Custom eval time for SLURM
-./submit.sh train num_tracers base --eval-time 01:00 --eval-n-evals 5
+./submit.sh train num_tracers base --eval-time 01:00
 
 # Disable auto-eval
 ./submit.sh train num_tracers base --no-eval
 ```
+
+An `eval` job takes the same flags, with or without the prefix. `--eval-step` is the flag's full name in `evaluate.py`, so it is always written that way: `./submit.sh eval num_tracers <run_id> --eval-step 5000` evaluates the checkpoint at step 5000 instead of the last one.
 
 Auto-eval is disabled by default in `--debug` mode. Use `--auto-eval` to force it on.
 
@@ -230,7 +232,7 @@ CLI arguments override YAML defaults. Unprefixed args are assumed to be for trai
     --design-lower '[50,80]'
 
 # Mix train and eval args
-./submit.sh train num_tracers base --train-initial-lr 0.0001 --eval-grid --eval-param-pts 2000
+./submit.sh train num_tracers base --train-initial-lr 0.0001 --eval-n-evals 5
 ```
 
 ### Key Training Parameters

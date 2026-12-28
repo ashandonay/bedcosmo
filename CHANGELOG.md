@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.14.1] - 2026-12-27
+
+### Fixed
+
+- `./submit.sh eval ... --eval-step N` evaluates step N. It used to evaluate the last step, because submit.sh kept every
+  `--eval-*` flag for the auto-eval after training. An `eval` job now takes them all, with or without the prefix.
+- `--eval-step N` on a train, resume or restart job reaches its auto-eval. It used to arrive as `--step N`, which turned on
+  the step diagnostics and evaluated the last step.
+- README and the submit.sh help no longer show `--eval-grid` and `--eval-param-pts`, which `evaluate.py` does not have.
+
 ## [0.14.0] - 2026-12-27
 
 ### Added
