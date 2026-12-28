@@ -62,7 +62,8 @@ if [ $# -eq 0 ]; then
     echo "  --gpus <N>          - SLURM: overrides gpus-per-node; Local: sets nproc_per_node"
     echo "  --debug             - Use debug queue + 'debug' MLflow experiment (for train/restart)"
     echo "  --no-eval           - Disable auto-eval (on by default, off for --debug)"
-    echo "  --eval-<arg> <val>  - Pass args to auto-eval (e.g. --eval-grid --eval-param-pts 2000)"
+    echo "  --eval-<arg> <val>  - Pass args to auto-eval (e.g. --eval-n-evals 5). An eval job takes them with"
+    echo "                        or without the prefix. --eval-step is evaluate.py's own name: never drop its prefix."
     echo "  --eval-time <HH:MM> - SLURM time limit for auto-eval job (default: 00:30)"
     echo "  --prior <name>      - Select a NumVisits empirical prior (default: desi8)"
     echo "  --prior-<field> <v> - Override a prior_args.yaml field (e.g. --prior-template-source eazy6,"
@@ -152,7 +153,7 @@ RESTART_OPTIMIZER=false
 AUTO_EVAL=true
 AUTO_EVAL_SET_BY_USER=false
 EVAL_TIME="00:30"
-EVAL_EXTRA_ARGS=()  # Args prefixed with --eval_ to pass to auto-eval job
+EVAL_EXTRA_ARGS=()  # Args prefixed with --eval- to pass to the eval or auto-eval job
 GRID_NODE_TYPE="cpu"  # For grid jobs: cpu or gpu SLURM node
 GRID=false  # Eval --grid flag: also dispatch a sibling grid job
 GRID_TIME=""  # SLURM time for sibling grid job (defaults to SLURM_TIME if unset)
@@ -333,8 +334,14 @@ while [[ $# -gt 0 ]]; do
             fi
             ;;
         --eval-*)
-            # Eval-specific args: strip eval- prefix and collect for auto-eval
+            # Eval-specific args: strip eval- prefix and collect for this eval job, or for auto-eval
             eval_key="${1#--eval-}"
+            if [ "$eval_key" = "step" ]; then
+                eval_key="eval-step"  # evaluate.py's own name for it
+            fi
+            if [ "$JOB_TYPE" = "eval" ]; then
+                CLI_ARGS["$eval_key"]="true"  # leave out eval_args.yaml's value
+            fi
             if [[ $# -gt 1 ]] && [[ ! $2 =~ ^-- ]]; then
                 EVAL_EXTRA_ARGS+=("--$eval_key" "$2")
                 shift 2
@@ -835,7 +842,7 @@ case $JOB_TYPE in
             echo "Usage: ./submit.sh eval [cosmo_exp] [run_id] [additional args...]"
             exit 1
         fi
-        FINAL_ARGS=("--cosmo-exp" "$COSMO_EXP" "--run-id" "$RUN_ID" "${YAML_ARGS[@]}")
+        FINAL_ARGS=("--cosmo-exp" "$COSMO_EXP" "--run-id" "$RUN_ID" "${YAML_ARGS[@]}" "${EVAL_EXTRA_ARGS[@]}")
         if [ "$GRID" = true ]; then
             FINAL_ARGS+=("--nf-eig-data" "$GRID_NF_PATH" "--grid-eig-data" "$GRID_GRID_PATH")
         fi
@@ -1080,6 +1087,11 @@ fi
 for arg in "${CLI_ARGS_LIST[@]}"; do
     CLI_OVERRIDES_STR+="$arg "
 done
+if [ "$JOB_TYPE" = "eval" ]; then
+    for arg in "${EVAL_EXTRA_ARGS[@]}"; do
+        CLI_OVERRIDES_STR+="$arg "
+    done
+fi
 if [ "$LOG_USAGE" = true ]; then
     CLI_OVERRIDES_STR+="--log-usage "
 fi
