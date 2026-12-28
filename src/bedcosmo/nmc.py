@@ -50,6 +50,22 @@ T``, ``choose_n_outer_n_inner`` measures sigma and b on a pilot (``PILOT_FRACTIO
 spends the rest at that split. ``plotting.plot_nmc_allocation`` draws a run's error budget, and
 ``plotting.plot_nmc_sweep`` the same curve from several runs at different M.
 
+A trained flow as the proposal (``--proposal-run``, ``vnmc_eig``; ``./submit.sh vnmc`` trains the flow
+first). Steps 2-4 fail when the posterior is a tiny part of the prior: almost no prior draw explains
+y. Variational NMC (Foster et al. 2019, "Variational Bayesian Optimal Experimental Design") takes the
+inner draws from an approximate posterior q(theta | y, d) instead and weights each by
+p(theta) / q(theta | y, d), which leaves the evidence unchanged:
+
+    p(y | d) = E_{theta ~ q(. | y, d)} [ p(y | theta, d) p(theta) / q(theta | y, d) ].
+
+The bounds are the ones above with these weighted likelihoods, and hold for any q that can produce
+every theta in the posterior; averaging in theta_0, weighted the same way, gives the lower one (ACE,
+Foster et al. 2020). A better q only narrows them: with the exact posterior every draw returns
+p(y | d) itself. q depends on y, so unlike prior draws the inner draws are not shared: the cost is
+D x N x M flow draws and likelihood evaluations. The paper trains q by minimizing the upper bound;
+here it is trained as for ``train``, by maximizing E[log q(theta_0 | y, d)], which penalizes a q that
+misses part of the posterior.
+
 Design optimization (``--optimize-design``): projected gradient ascent on the pool-mean PCE bound from the
 pool's best design and well-separated good designs off the lower bounds (``spread_starts``), inside
 design_args' box and sum bounds (``design_region``, ``project_designs``).
@@ -68,7 +84,8 @@ Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design 
 ``nmc_allocation_<stamp>.png``. Compare EIGs within one run; across runs each carries its own
 outer noise and bias.
 
-Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>`` (flags and examples in the README).
+Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>``, or ``vnmc`` for a flow proposal (flags
+and examples in the README).
 """
 
 import argparse
@@ -90,7 +107,10 @@ from bedcosmo.plotting import plot_nmc_allocation
 from bedcosmo.util import (
     add_config_args,
     finalize_train_run_args,
+    get_checkpoint,
+    get_run,
     init_experiment,
+    load_model,
     load_train_config,
 )
 
@@ -101,6 +121,13 @@ _SOLVE_ELEMENTS = 4_000_000
 # when the covariance depends on theta) per block of outer draws, about 2 GB in float64. Every
 # inner chunk is evaluated once per block, so larger blocks are faster.
 _OUTER_BLOCK_ELEMENTS = 250_000_000
+
+# With --proposal-run: the default number of inner draws, and the effective number of them below
+# which an (outer draw, design) pair counts as unresolved.
+PROPOSAL_N_INNER = 256
+MIN_ESS = 10
+# Added to pyro_seed with --proposal-run; more than any number of training ranks.
+PROPOSAL_SEED_OFFSET = 1_000_000
 
 
 def _log_det(L):
@@ -267,6 +294,143 @@ def _inner_terms(draw, y, log_lik_0, inner, snapshots):
     upper_by_n_inner[n_inner] = upper
     cv2 = torch.exp(math.log(n_inner) + lse_sq - 2.0 * lse) - 1.0
     return lower, upper, upper_by_n_inner, cv2
+
+
+class FlowProposal:
+    """A trained flow q(theta | y, d) as ``vnmc_eig``'s proposal, in raw parameter units.
+
+    ``experiment`` is the flow's own, whose input transform it was trained under. ``names`` orders
+    the parameter columns.
+    """
+
+    def __init__(self, experiment, flow):
+        self.experiment = experiment
+        self.flow = flow
+        self.names = experiment.cosmo_params
+        # A flow with an internal transform already works in raw units.
+        self.transformed = experiment.transform_input and not getattr(
+            experiment, "internal_prior_transform", False
+        )
+
+    def _posterior(self, y, design):
+        return self.flow(torch.cat([design.expand(len(y), -1), y], dim=-1))
+
+    def sample(self, y, design, n):
+        """n draws per observation y (R, n_data): theta (n, R, n_params) and log q (n, R)."""
+        theta = self._posterior(y, design).sample((n,))
+        if self.transformed:
+            theta = self.experiment.params_from_unconstrained(theta)
+        # Scored at theta rather than at the flow's own draw: the transform's tables end at a
+        # finite quantile, and draws beyond it land on that end.
+        return theta, self.log_prob(theta, y, design)
+
+    def log_prob(self, theta, y, design):
+        """log q(theta | y, d) for theta (..., R, n_params) and y (R, n_data)."""
+        if not self.transformed:
+            return self._posterior(y, design).log_prob(theta)
+        u = self.experiment.params_to_unconstrained(theta)
+        log_det = self.experiment._transform_log_abs_det_flat(self.experiment.param_bijector, theta)
+        return self._posterior(y, design).log_prob(u) + log_det.reshape(theta.shape[:-1])
+
+
+def load_flow_proposal(run_id, step, experiment):
+    """The flow of training run ``run_id`` at checkpoint ``step`` (or "last") as the proposal for
+    ``experiment``, which must have the same parameters and data vector. Returns it and the step.
+
+    The run's prior, likelihood and designs may differ from ``experiment``'s: the bounds hold for
+    any proposal, but widen the less the flow resembles this experiment's posterior.
+    """
+    run_obj, run_args, _ = get_run(run_id, experiment.name)
+    checkpoints = f"{run_obj.info.artifact_uri.removeprefix('file://')}/checkpoints"
+    # Any checkpoint holds the input transform, which is fixed during training.
+    checkpoint, _ = get_checkpoint(
+        "last", checkpoints, experiment.device, 0, run_args["total_steps"]
+    )
+    flow_experiment = init_experiment(
+        run_obj, run_args, device=experiment.device, checkpoint=checkpoint
+    )
+    flow, step = load_model(flow_experiment, step, run_obj, run_args, experiment.device)
+
+    def layout(exp, params):
+        multipliers = [getattr(exp, f"{name}_multiplier", None) for name in params]
+        return {"parameters": params, "multipliers": multipliers, "context_dim": exp.context_dim}
+
+    ours = layout(experiment, experiment.cosmo_params)
+    theirs = layout(flow_experiment, flow_experiment.target_params)
+    if ours != theirs:
+        raise ValueError(f"Flow {run_id} infers {theirs}, but this job needs {ours}")
+    return FlowProposal(flow_experiment, flow), step
+
+
+@torch.no_grad()
+def vnmc_eig(
+    likelihood, sample_prior, prior_log_prob, proposal, designs, n_outer, n_inner, chunk_size
+):
+    """``nmc_eig`` with inner draws from ``proposal`` instead of the prior (variational NMC).
+
+    Args:
+        likelihood, sample_prior, designs, n_outer: as for ``nmc_eig``. theta_0 and the noise are
+            shared by every design.
+        prior_log_prob: ``prior_log_prob(theta) -> (...)``, the normalized log-density of
+            ``sample_prior``'s draws at theta (..., n_params), -inf outside the support.
+        proposal: ``FlowProposal`` or any object with its ``names``, ``sample`` and ``log_prob``.
+        n_inner: Proposal draws for each (outer draw, design), not shared.
+        chunk_size: Proposal draws per flow and likelihood evaluation.
+
+    Returns:
+        ``(lower, upper, inner)`` as ``nmc_eig``, in nats. ``inner["cv2"]`` is that of the weighted
+        likelihoods, so n_inner / (1 + cv2) is the effective number of draws.
+    """
+    parameters = sample_prior(n_outer)
+    theta_0 = torch.cat([parameters[name] for name in proposal.names], dim=-1)  # (N, n_params)
+    log_prior_0 = prior_log_prob(theta_0)
+
+    def gaussian(theta, design):
+        """Mean (m, R, n_data) and Cholesky factors (m or 1, R or 1, n_data, n_data)."""
+        parameters = {name: theta[..., i : i + 1] for i, name in enumerate(proposal.names)}
+        mean, covariance = likelihood(parameters, design.reshape(1, 1, -1))
+        covariance = covariance.reshape((1,) * (4 - covariance.dim()) + covariance.shape)
+        return mean, torch.linalg.cholesky(covariance)
+
+    n_data = gaussian(theta_0[None, :1], designs[0])[0].shape[-1]
+    eps = torch.randn(n_outer, n_data, dtype=theta_0.dtype, device=theta_0.device)
+    sizes = sorted({max(1, n_inner // k) for k in (1, 2, 4, 8)})
+    lower, cv2 = theta_0.new_empty(2, n_outer, len(designs))
+    upper = {m: torch.empty_like(lower) for m in sizes}
+    block = max(1, chunk_size // n_inner)
+    for d, design in enumerate(designs):
+        for b in range(0, n_outer, block):
+            rows = slice(b, b + block)
+            theta_b, eps_b = theta_0[rows], eps[rows]
+            mean_0, L_0 = gaussian(theta_b[None], design)
+            y = (mean_0 + (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1))[0]  # (R, n_data)
+            log_lik_0 = (-0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0))[0]  # (R,)
+            log_w = []
+            for s in range(0, n_inner, chunk_size):
+                theta, log_q = proposal.sample(y, design, min(chunk_size, n_inner - s))
+                log_prior = prior_log_prob(theta)
+                inside = log_prior > -math.inf
+                # A draw outside the prior has weight 0, and the likelihood may not be defined there.
+                theta = torch.where(inside.unsqueeze(-1), theta, theta_b)
+                mean, L = gaussian(theta, design)
+                z = torch.linalg.solve_triangular(L, (y - mean).unsqueeze(-1), upper=False)
+                log_lik = -0.5 * z.squeeze(-1).pow(2).sum(-1) - _log_det(L)
+                log_w.append(torch.where(inside, log_lik + log_prior - log_q, -math.inf))
+            log_w = torch.cat(log_w)  # (n_inner, R)
+            log_w_0 = log_lik_0 + log_prior_0[rows] - proposal.log_prob(theta_b, y, design)
+            lse = log_w.logsumexp(0)
+            missed = ~(torch.isfinite(lse) & torch.isfinite(log_w_0))
+            if missed.any():
+                raise ValueError(
+                    f"The proposal misses the posterior of {int(missed.sum())} of {len(y)} simulated "
+                    f"observations at design {design.tolist()}: no draw has a finite weight, or it "
+                    "gives the true parameters no density. Use a flow trained on this prior"
+                )
+            for m in sizes:
+                upper[m][rows, d] = log_lik_0 - (log_w[:m].logsumexp(0) - math.log(m))
+            lower[rows, d] = log_lik_0 - (torch.logaddexp(lse, log_w_0) - math.log(n_inner + 1))
+            cv2[rows, d] = torch.exp(math.log(n_inner) + (2 * log_w).logsumexp(0) - 2 * lse) - 1
+    return lower, upper[n_inner], {"upper_by_n_inner": upper, "cv2": cv2}
 
 
 def _rate_ratio(m, alpha):
@@ -768,7 +932,25 @@ def main():
         help="Run pre-created by submit.sh, holding the config snapshot",
     )
     parser.add_argument("--n-outer", type=int, default=None, help="Outer draws (default 2000)")
-    parser.add_argument("--n-inner", type=int, default=None, help="Inner draws (default 1000000)")
+    parser.add_argument(
+        "--n-inner",
+        type=int,
+        default=None,
+        help=f"Inner draws (default 1000000, or {PROPOSAL_N_INNER} with --proposal-run)",
+    )
+    parser.add_argument(
+        "--proposal-run",
+        type=str,
+        default=None,
+        help="Training run whose flow q(theta | y, d) proposes the inner draws, weighted by "
+        "prior / q (variational NMC), in place of prior draws",
+    )
+    parser.add_argument(
+        "--proposal-step",
+        type=str,
+        default="last",
+        help="Checkpoint of --proposal-run: a step (the nearest saved one is used) or 'last'",
+    )
     parser.add_argument(
         "--budget",
         type=float,
@@ -838,11 +1020,16 @@ def main():
     args, unknown = parser.parse_known_args()
     if args.budget is not None and (args.n_outer is not None or args.n_inner is not None):
         raise ValueError("--budget chooses n_outer and n_inner; drop --n-outer/--n-inner")
+    if args.proposal_run is not None and (args.budget is not None or args.optimize_design):
+        raise ValueError(
+            "--proposal-run scores the pool at --n-outer x --n-inner only; drop --budget and --optimize-design"
+        )
     if args.optimize_steps is None:
         args.optimize_steps = 200 if args.optimize_method == "stochastic" else 100
     if args.budget is None:
         args.n_outer = 2000 if args.n_outer is None else args.n_outer
-        args.n_inner = 1_000_000 if args.n_inner is None else args.n_inner
+        if args.n_inner is None:
+            args.n_inner = 1_000_000 if args.proposal_run is None else PROPOSAL_N_INNER
     run_args = finalize_train_run_args(vars(args), config, unknown_argv=unknown)
     # NMC scores the likelihood directly, so the flow's input transform (and the 1e7 prior
     # draws that build it) is never used, whatever train_args.yaml sets.
@@ -854,11 +1041,12 @@ def main():
             f"{os.environ.get('CUDA_VISIBLE_DEVICES')!r}); pass --device cpu to run on CPU"
         )
 
+    eig_method = "nmc" if args.proposal_run is None else "vnmc"
     mlflow.set_tracking_uri(os.environ["SCRATCH"] + f"/bedcosmo/{args.cosmo_exp}/mlruns")
     mlflow.set_experiment(run_args["mlflow_exp"])
     with mlflow.start_run(run_id=args.attach_run_id) as run:
         mlflow.set_tag("submit_status", "running")
-        mlflow.set_tag("eig_method", "nmc")
+        mlflow.set_tag("eig_method", eig_method)
         for key, value in run_args.items():
             mlflow.log_param(key, value)
         artifacts_dir = run.info.artifact_uri.removeprefix("file://")
@@ -871,11 +1059,21 @@ def main():
         # rows put theta_0 itself among the inner draws, which caps the EIG at log2(rows) and
         # closes the bracket below the truth.
         experiment.prior_flow_use_cache = False
+        if args.proposal_run is not None:
+            step = args.proposal_step
+            proposal, proposal_step = load_flow_proposal(
+                args.proposal_run, int(step) if step.isdigit() else step, experiment
+            )
 
         # With --optimize-design the pool only ranks the starts, and the starts are scored again on
         # fresh draws beside the optimum, so a full-precision pass over the pool is wasted.
-        torch.manual_seed(run_args["pyro_seed"])
-        pyro.set_rng_seed(run_args["pyro_seed"])
+        seed = run_args["pyro_seed"]
+        if args.proposal_run is not None:
+            # Training seeds with pyro_seed + rank, and submit.sh vnmc passes both jobs the same one.
+            # The lower bound needs theta_0 that the flow was not trained on.
+            seed += PROPOSAL_SEED_OFFSET
+        torch.manual_seed(seed)
+        pyro.set_rng_seed(seed)
         budget = None
         if args.budget is not None:
             budget = choose_n_outer_n_inner(
@@ -904,19 +1102,20 @@ def main():
             elif args.budget is None:
                 pool_n_inner = 100_000
         print(
-            f"NMC EIG: {len(experiment.designs)} designs, n_outer={args.n_outer}, "
+            f"{eig_method.upper()} EIG: {len(experiment.designs)} designs, n_outer={args.n_outer}, "
             f"n_inner={pool_n_inner}, device={device}",
             flush=True,
         )
+        sampler = (experiment.likelihood, lambda n: _sample_prior(experiment, n))
+        sizes = (args.n_outer, pool_n_inner, args.chunk_size)
+        designs = experiment.designs.to(torch.float64)
         t0 = time.time()
-        with torch.no_grad():
-            lower, upper, inner = nmc_eig(
-                experiment.likelihood,
-                lambda n: _sample_prior(experiment, n),
-                experiment.designs.to(torch.float64),
-                args.n_outer,
-                pool_n_inner,
-                args.chunk_size,
+        if args.proposal_run is None:
+            with torch.no_grad():
+                lower, upper, inner = nmc_eig(*sampler, designs, *sizes)
+        else:
+            lower, upper, inner = vnmc_eig(
+                *sampler, experiment.prior_log_prob, proposal, designs, *sizes
             )
         runtime = time.time() - t0
         prediction_stats = experiment.prediction_stats()
@@ -926,6 +1125,16 @@ def main():
             allocation = _allocation_in_bits(
                 nmc_allocation(lower, upper, inner, args.n_outer * pool_n_inner)
             )
+
+        proposal_stats = None
+        if args.proposal_run is not None:
+            ess = pool_n_inner / (1.0 + inner["cv2"])
+            proposal_stats = {
+                "run_id": args.proposal_run,
+                "step": proposal_step,
+                "ess_median": float(ess.median()),
+                "frac_unresolved": float((ess < MIN_ESS).double().mean()),
+            }
 
         # eig_data's EIGs are in bits, like the flow evaluator's.
         lower, upper = (t.cpu().numpy() / math.log(2) for t in (lower, upper))
@@ -1091,13 +1300,16 @@ def main():
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M")
         eig_data = {
             "status": "complete",
-            "eig_method": "nmc",
-            "seed": run_args["pyro_seed"],
+            "eig_method": eig_method,
+            "seed": seed,
             "n_outer": args.n_outer,
             "n_inner": pool_n_inner,
             "runtime_s": runtime,
             # Outer noise, inner bias and the MSE-optimal sizes at this run's budget (bits).
             "allocation": allocation,
+            # With --proposal-run: the flow, its median effective number of inner draws, and the
+            # fraction of (outer draw, design) pairs with fewer than MIN_ESS.
+            "proposal": proposal_stats,
             # With --budget: the pilot's estimates and the n_outer, n_inner they chose.
             "budget": budget,
             # The experiment's checks on its own predictions, over the scoring of the pool.
@@ -1144,6 +1356,8 @@ def main():
             mlflow.log_metrics(prediction_stats)
         if nominal_index is not None:
             mlflow.log_metric("nominal_eig", eig_data["nominal_eig"])
+        if proposal_stats is not None:
+            mlflow.log_metric("frac_unresolved", proposal_stats["frac_unresolved"])
         print(f"Wrote {eig_path}")
         print(
             f"Runtime {runtime:.0f}s. Max PCE-NMC bracket {bracket:.4f} bits "
@@ -1190,6 +1404,13 @@ def main():
                 f"~{a['rmse_opt']:.4f} bits).{fit}"
             )
             mlflow.log_metric("n_inner_opt", a["n_inner_opt"])
+        if proposal_stats is not None:
+            print(
+                f"Flow proposal ({args.proposal_run}, step {proposal_step}): median "
+                f"{proposal_stats['ess_median']:.0f} effective draws of {pool_n_inner}; "
+                f"{proposal_stats['frac_unresolved']:.1%} of (observation, design) pairs have fewer "
+                f"than {MIN_ESS}, where the bounds rest on a few draws."
+            )
         print("NMC EIG completed.")
 
 

@@ -40,7 +40,7 @@ from bedcosmo.util import (
 )
 from bedcosmo.transform import Bijector
 from bedcosmo.prior_flow import PriorFlow, is_prior_flow_file
-from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior
+from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior, constrained_prior_log_prob
 from bedcosmo.base import BaseExperiment
 from bedcosmo.cosmology import CosmologyMixin, FIDUCIAL_PARAMS, matter_outweighs_de_above
 
@@ -1384,6 +1384,23 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         log_prob = self.prior_flow.log_prob_tensor(flat) - self.prior_flow_metadata["log_acceptance"]
         log_prob = torch.where(self._in_prior_support(flat), log_prob, -math.inf)
         return log_prob.reshape(samples.shape[:-1])
+
+    def prior_log_prob(self, samples):
+        if self.prior_flow is not None:
+            if not isinstance(self.prior_flow, PriorFlow):
+                raise NotImplementedError(
+                    "prior_log_prob does not support a trained posterior checkpoint as the prior; "
+                    "use an unconditional PriorFlow or the explicit prior")
+            return self.prior_flow_log_prob(samples)
+        # omega_m_domain and matter_de_equality bound derived quantities: they cut the support, and
+        # their acceptances normalize what is left. The other constraints bound a pair's sum.
+        sums = [c for name, c in self.param_constraints.items()
+                if name not in ("omega_m_domain", "matter_de_equality")]
+        values = {name: samples[..., i] for i, name in enumerate(self.cosmo_params)}
+        log_prob = constrained_prior_log_prob(self.prior, sums, values)
+        if self.analysis == "shapefit":
+            log_prob = log_prob - self._omega_m_log_acceptance - self._equality_log_acceptance
+        return torch.where(self._in_prior_support(samples), log_prob, -math.inf)
 
     @profile_method
     def sample_parameters(self, sample_shape, prior=None, use_prior_flow=True):

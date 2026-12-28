@@ -22,7 +22,7 @@ import getdist
 import math
 import inspect
 
-from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior
+from bedcosmo.custom_dist import ConstrainedUniform2D, PresampledPrior, constrained_prior_log_prob
 from bedcosmo.profiling import profile_method
 from bedcosmo.artifacts import load_designs_array, resolve_design_input_path
 from bedcosmo.util import (
@@ -575,6 +575,11 @@ class VariableRedshift(BaseExperiment, CosmologyMixin):
             parameters['hrdrag'] = pyro.sample('hrdrag', prior['hrdrag']).unsqueeze(-1)
 
         return parameters
+
+    def prior_log_prob(self, samples):
+        # sample_parameters ignores the prior flow, and every constraint bounds a pair's sum.
+        values = {name: samples[..., i] for i, name in enumerate(self.cosmo_params)}
+        return constrained_prior_log_prob(self.prior, self.param_constraints.values(), values)
 
     @profile_method
     def pyro_model(self, z):

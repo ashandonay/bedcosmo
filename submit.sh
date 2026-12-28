@@ -32,6 +32,11 @@ if [ $# -eq 0 ]; then
     echo "                         Options: --n-outer (2000), --n-inner (1000000), --chunk-size (10000), --exclude-nominal"
     echo "                         or --budget T (pilot on 10%, then the MSE-optimal n_outer x n_inner = T)"
     echo "                         Optional: --nf-eig-data; add --nf-checkpoint PATH.pt (+ run id) for NF posteriors, else EIG-only + grid posterior"
+    echo "  vnmc                 - Variational NMC, for posteriors too narrow for nmc: trains a flow like train, then"
+    echo "                         runs nmc with the inner draws taken from it (a second job, on one GPU)."
+    echo "                         --proposal-run <id> takes that training run's flow and skips the training."
+    echo "                         Options: train's, and --n-outer (2000), --n-inner (256), --chunk-size,"
+    echo "                         --exclude-nominal, --proposal-step for the estimate; --eval-time for its SLURM limit"
     echo ""
     echo "Grid options:"
     echo "  --node-type <cpu|gpu> - SLURM node type for grid jobs (default: cpu). This selects the node;"
@@ -64,7 +69,8 @@ if [ $# -eq 0 ]; then
     echo "  --no-eval           - Disable auto-eval (on by default, off for --debug)"
     echo "  --eval-<arg> <val>  - Pass args to auto-eval (e.g. --eval-n-evals 5). An eval job takes them with"
     echo "                        or without the prefix. --eval-step is evaluate.py's own name: never drop its prefix."
-    echo "  --eval-time <HH:MM> - SLURM time limit for auto-eval job (default: 00:30)"
+    echo "  --eval-time <HH:MM> - SLURM time limit for the job after training: auto-eval, or vnmc's estimate"
+    echo "                        (default: 00:30)"
     echo "  --prior <name>      - Select a NumVisits empirical prior (default: desi8)"
     echo "  --prior-<field> <v> - Override a prior_args.yaml field (e.g. --prior-template-source eazy6,"
     echo "                        --prior-reduced-templates t7,t10, --prior-density-type flow)."
@@ -110,6 +116,8 @@ if [ $# -eq 0 ]; then
     echo "  ./submit.sh eval num_visits <run_id> --marginal --marginal-eig-subsets '[[\"log_c_scale\",\"z\"]]'"
     echo "  ./submit.sh train num_tracers base_w_wa --initial-lr 0.0001 --log-usage"
     echo "  ./submit.sh train num_visits empirical --note \"bins16, compare to 38be41a6\""
+    echo "  ./submit.sh vnmc num_visits empirical --time 06:00 --eval-time 01:30"
+    echo "  ./submit.sh vnmc num_visits empirical --proposal-run <run_id> --n-inner 4096"
     exit 1
 fi
 
@@ -153,7 +161,8 @@ RESTART_OPTIMIZER=false
 AUTO_EVAL=true
 AUTO_EVAL_SET_BY_USER=false
 EVAL_TIME="00:30"
-EVAL_EXTRA_ARGS=()  # Args prefixed with --eval- to pass to the eval or auto-eval job
+EVAL_EXTRA_ARGS=()  # Args prefixed with --eval- to pass to the eval, auto-eval or nmc job
+VNMC=false  # Follow the training job with an nmc job that takes its inner draws from the flow
 GRID_NODE_TYPE="cpu"  # For grid jobs: cpu or gpu SLURM node
 GRID=false  # Eval --grid flag: also dispatch a sibling grid job
 GRID_TIME=""  # SLURM time for sibling grid job (defaults to SLURM_TIME if unset)
@@ -179,6 +188,10 @@ SBATCH_ARGS=()
 # Parse named arguments
 # ──────────────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
+    # vnmc has one command line for two jobs: nmc's own flags must not reach the training.
+    if [ "$JOB_TYPE" = "vnmc" ] && [[ "$1" =~ ^--(n-outer|n-inner|chunk-size|exclude-nominal|proposal-step)$ ]]; then
+        set -- "--eval-${1#--}" "${@:2}"
+    fi
     case $1 in
         --local)
             FORCE_LOCAL=true
@@ -504,6 +517,29 @@ if [ "$JOB_TYPE" = "grid" ] && [ "$COSMO_EXP" = "num_visits" ] && [ -z "$COSMO_M
 fi
 
 # ──────────────────────────────────────────────────────────────────────
+# vnmc: a train job, then an nmc job that takes its inner draws from the trained flow. With
+# --proposal-run the flow exists already, so only the nmc job is left.
+# ──────────────────────────────────────────────────────────────────────
+JOB_NAME="$JOB_TYPE"  # What the logs call the job
+if [ "$JOB_TYPE" = "vnmc" ]; then
+    if [[ -v CLI_ARGS["optimize-design"] ]] || [[ -v CLI_ARGS["budget"] ]]; then
+        echo "Error: vnmc scores the design pool at --n-outer x --n-inner; it takes no --optimize-design or --budget"
+        exit 1
+    fi
+    if [[ -v CLI_ARGS["proposal-run"] ]]; then
+        JOB_TYPE="nmc"
+    else
+        JOB_TYPE="train"
+        JOB_NAME="train"
+        VNMC=true
+        AUTO_EVAL=false
+    fi
+elif [[ -v CLI_ARGS["proposal-run"] ]]; then
+    echo "Error: --proposal-run is a vnmc flag: ./submit.sh vnmc $COSMO_EXP $COSMO_MODEL --proposal-run ${CLI_ARGS["proposal-run"]}"
+    exit 1
+fi
+
+# ──────────────────────────────────────────────────────────────────────
 # Activate conda environment (needed for MLflow and YAML parsing)
 # ──────────────────────────────────────────────────────────────────────
 if [ "$EXECUTION_MODE" = "slurm" ]; then
@@ -817,6 +853,12 @@ fi
 # ──────────────────────────────────────────────────────────────────────
 # Validate and build arguments based on job type
 # ──────────────────────────────────────────────────────────────────────
+# vnmc's nmc job gets the training's arguments too, so both have the same likelihood, prior and designs.
+NMC_ARGS=("--cosmo-exp" "$COSMO_EXP" "${YAML_ARGS[@]}" "${EVAL_EXTRA_ARGS[@]}")
+if [ "$DEBUG" = true ]; then
+    NMC_ARGS+=("--mlflow-exp" "debug")
+fi
+
 case $JOB_TYPE in
     train)
         SLURM_SCRIPT_FILE="train.sh"
@@ -931,10 +973,7 @@ case $JOB_TYPE in
     nmc)
         SLURM_SCRIPT_FILE="nmc.sh"
         PYTHON_MODULE="bedcosmo.nmc"
-        FINAL_ARGS=("--cosmo-exp" "$COSMO_EXP" "${YAML_ARGS[@]}")
-        if [ "$DEBUG" = true ]; then
-            FINAL_ARGS+=("--mlflow-exp" "debug")
-        fi
+        FINAL_ARGS=("${NMC_ARGS[@]}")
         ;;
 
     grid)
@@ -988,14 +1027,14 @@ case $JOB_TYPE in
     *)
         echo "Error: Unknown job type: $JOB_TYPE"
         echo ""
-        echo "Available job types: train, eval, resume, restart, grid, nmc"
+        echo "Available job types: train, eval, resume, restart, grid, nmc, vnmc"
         exit 1
         ;;
 esac
 
-# Log/job name: use job type so logs are labeled train, eval, resume, restart, grid, nmc.
-# In --debug mode, train/resume/restart get relabeled to "debug"; grid/eval/nmc keep their own names.
-LOG_NAME="$JOB_TYPE"
+# Log/job name: use job type so logs are labeled train, eval, resume, restart, grid, nmc, vnmc.
+# In --debug mode, train/resume/restart get relabeled to "debug"; the others keep their own names.
+LOG_NAME="$JOB_NAME"
 if [ "$DEBUG" = true ] && [ "$JOB_TYPE" != "grid" ] && [ "$JOB_TYPE" != "eval" ] && [ "$JOB_TYPE" != "nmc" ]; then
     LOG_NAME="debug"
 fi
@@ -1004,7 +1043,7 @@ fi
 # Print job summary
 # ──────────────────────────────────────────────────────────────────────
 echo "=========================================="
-echo "Submitting $JOB_TYPE job ($EXECUTION_MODE mode)"
+echo "Submitting $JOB_NAME job ($EXECUTION_MODE mode)"
 if [ "$EXECUTION_MODE" = "slurm" ]; then
     echo "Script: $SLURM_SCRIPT_FILE"
     echo "Time:   $SLURM_TIME"
@@ -1087,7 +1126,7 @@ fi
 for arg in "${CLI_ARGS_LIST[@]}"; do
     CLI_OVERRIDES_STR+="$arg "
 done
-if [ "$JOB_TYPE" = "eval" ]; then
+if [ "$JOB_TYPE" = "eval" ] || [ "$JOB_TYPE" = "nmc" ]; then
     for arg in "${EVAL_EXTRA_ARGS[@]}"; do
         CLI_OVERRIDES_STR+="$arg "
     done
@@ -1114,26 +1153,44 @@ export BED_CLI_OVERRIDES="$CLI_OVERRIDES_STR"
 # uses; restart copies config from its source run at job start. The training job
 # attaches to this run via --attach-run-id (see bedcosmo.train).
 # ──────────────────────────────────────────────────────────────────────
-if [ "$JOB_TYPE" = "train" ] || [ "$JOB_TYPE" = "restart" ] || [ "$JOB_TYPE" = "nmc" ]; then
+# Usage: precreate_run ARGS... (sets NEW_RUN_ID and NEW_RUN_DIR)
+precreate_run() {
     echo "=========================================="
     echo "Pre-creating MLflow run and snapshotting config..."
     echo "=========================================="
-    set +e
-    CREATE_RUN_OUTPUT=$(python3 "$PROJECT_ROOT/scripts/create_run.py" "${FINAL_ARGS[@]}")
-    CREATE_RUN_EXIT=$?
-    set -e
-    ATTACH_RUN_ID=$(printf '%s\n' "$CREATE_RUN_OUTPUT" | tail -n 1)
-    RUN_PATH=$(printf '%s\n' "$CREATE_RUN_OUTPUT" | sed -n 's/^RUN_PATH=//p' | head -n 1)
-    if [ $CREATE_RUN_EXIT -ne 0 ] || [ -z "$ATTACH_RUN_ID" ]; then
-        echo "Error: Failed to pre-create MLflow run (exit code: $CREATE_RUN_EXIT). Aborting submission."
+    local output exit_code=0
+    output=$(python3 "$PROJECT_ROOT/scripts/create_run.py" "$@") || exit_code=$?
+    NEW_RUN_ID=$(printf '%s\n' "$output" | tail -n 1)
+    NEW_RUN_DIR=$(printf '%s\n' "$output" | sed -n 's/^RUN_PATH=//p' | head -n 1)
+    if [ $exit_code -ne 0 ] || [ -z "$NEW_RUN_ID" ]; then
+        echo "Error: Failed to pre-create MLflow run (exit code: $exit_code). Aborting submission."
         exit 1
     fi
-    echo "Pre-created run: $ATTACH_RUN_ID"
-    echo "MLflow run path: $RUN_PATH"
+    echo "Pre-created run: $NEW_RUN_ID"
+    echo "MLflow run path: $NEW_RUN_DIR"
     echo ""
-    FINAL_ARGS+=("--attach-run-id" "$ATTACH_RUN_ID")
-    JOB_RUN_ID="$ATTACH_RUN_ID"
-    JOB_RUN_DIR="$RUN_PATH"
+}
+
+if [ "$JOB_TYPE" = "train" ] || [ "$JOB_TYPE" = "restart" ] || [ "$JOB_TYPE" = "nmc" ]; then
+    precreate_run "${FINAL_ARGS[@]}"
+    JOB_RUN_ID="$NEW_RUN_ID"
+    JOB_RUN_DIR="$NEW_RUN_DIR"
+    FINAL_ARGS+=("--attach-run-id" "$JOB_RUN_ID")
+fi
+
+# vnmc's nmc job runs after the training but gets its run and config snapshot now, like the training.
+if [ "$VNMC" = true ]; then
+    NMC_ARGS+=("--proposal-run" "$JOB_RUN_ID")
+    precreate_run "${NMC_ARGS[@]}"
+    NMC_ARGS+=("--attach-run-id" "$NEW_RUN_ID")
+    VNMC_LOG_DIR="$NEW_RUN_DIR/artifacts/logs"
+    VNMC_SUMMARY="vnmc"
+    if [ "$DEBUG" = true ]; then
+        VNMC_SUMMARY+=" [debug]"
+    fi
+    VNMC_SUMMARY+=" $COSMO_MODEL run=${NEW_RUN_ID:0:8}"
+    VNMC_DETAIL="estimate with the flow of training run ${JOB_RUN_ID:0:8}"
+    mkdir -p "$VNMC_LOG_DIR"
 fi
 
 # ──────────────────────────────────────────────────────────────────────
@@ -1145,7 +1202,7 @@ export BED_JOBS_LOG="$SCRATCH/bedcosmo/$COSMO_EXP/jobs.log"
 # The jobs log is per experiment, so summaries name only the model. A run is identified
 # by the first 8 chars of its id; the log path has the full id.
 RUN_TARGET="${COSMO_MODEL:+$COSMO_MODEL }run=${JOB_RUN_ID:0:8}"
-JOB_SUMMARY="$JOB_TYPE"
+JOB_SUMMARY="$JOB_NAME"
 if [ "$DEBUG" = true ]; then
     JOB_SUMMARY+=" [debug]"
 fi
@@ -1335,6 +1392,28 @@ if [ "$EXECUTION_MODE" = "slurm" ]; then
             jobs_log_append QUEUED "$GRID_JOB_SUMMARY job=$GRID_JOB_ID" \
                 "sibling grid of eval job $MAIN_JOB_ID" "log:  $JOB_LOG_DIR/grid_${GRID_JOB_ID}.log"
         fi
+    fi
+
+    # ──────────────────────────────────────────────────────────────
+    # vnmc: submit the dependent nmc job. nmc.sh skips it if the training did not complete.
+    # ──────────────────────────────────────────────────────────────
+    if [ "$VNMC" = true ]; then
+        export BED_TRAIN_LOG="$JOB_LOG_DIR/${LOG_NAME}_${MAIN_JOB_ID}.log"
+        export BED_JOB_SUMMARY="$VNMC_SUMMARY" BED_JOB_LOG_DIR="$VNMC_LOG_DIR"
+        export BED_CLI_OVERRIDES="${CLI_ARGS_LIST[*]} ${EVAL_EXTRA_ARGS[*]}"
+        if ! VNMC_OUTPUT=$(sbatch "--dependency=afterany:$MAIN_JOB_ID" "--job-name=vnmc" "--time=$EVAL_TIME" \
+            "--qos=$SLURM_QUEUE" "--nodes=1" "$SLURM_SCRIPT_DIR/nmc.sh" "${NMC_ARGS[@]}" 2>&1); then
+            echo "Error: Failed to submit the vnmc job: $VNMC_OUTPUT"
+            echo "The training job is submitted. When it is done, run:"
+            echo "  ./submit.sh vnmc $COSMO_EXP $COSMO_MODEL --proposal-run $JOB_RUN_ID"
+            exit 1
+        fi
+        VNMC_JOB_ID=$(echo "$VNMC_OUTPUT" | grep -oP '\d+$')
+        VNMC_LOG_FILE="$VNMC_LOG_DIR/vnmc_${VNMC_JOB_ID}.log"
+        jobs_log_append QUEUED "$VNMC_SUMMARY job=$VNMC_JOB_ID" "$VNMC_DETAIL" "log:  $VNMC_LOG_FILE"
+        echo ""
+        echo "vnmc job $VNMC_JOB_ID will run after train job $MAIN_JOB_ID completes."
+        echo "Log file: $VNMC_LOG_FILE"
     fi
 
     # ──────────────────────────────────────────────────────────────
@@ -1585,6 +1664,20 @@ else
         GRID_EXIT_CODE=$?
         set -e
         echo "Sibling grid job exited with code $GRID_EXIT_CODE"
+    fi
+
+    # ──────────────────────────────────────────────────────────────
+    # vnmc: run the nmc job after training completes (local mode)
+    # ──────────────────────────────────────────────────────────────
+    if [ "$VNMC" = true ]; then
+        if [ $TRAIN_EXIT_CODE -ne 0 ]; then
+            echo "Training failed (exit code: $TRAIN_EXIT_CODE). Skipping the vnmc estimate."
+            exit $TRAIN_EXIT_CODE
+        fi
+        VNMC_LOG_FILE="$VNMC_LOG_DIR/vnmc_${TIMESTAMP}.log"
+        echo "Training complete. Running the vnmc estimate; log: $VNMC_LOG_FILE"
+        LOCAL_JOB_DETAILS=("$VNMC_DETAIL" "log:  $VNMC_LOG_FILE")
+        run_local_job "$VNMC_LOG_FILE" "$VNMC_SUMMARY" python -m bedcosmo.nmc "${NMC_ARGS[@]}"
     fi
 
     # ──────────────────────────────────────────────────────────────

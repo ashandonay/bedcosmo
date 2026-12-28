@@ -10,6 +10,7 @@ import torch
 import yaml
 from torch import nn
 
+from bedcosmo.nmc import FlowProposal, vnmc_eig
 from bedcosmo.num_visits.empirical.joint_prior_flow import JointPriorFlow, build_flow
 from bedcosmo.num_visits.empirical.pattern_posterior import PatternPosterior, pattern_prior_spec
 from bedcosmo.num_visits.empirical.sed_prior import (
@@ -292,6 +293,23 @@ def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path, 
     context = experiment.nominal_context.expand(100, 1, 12).contiguous()
     loss, entropy, terms = nf_loss(samples, context, guide, experiment)
     assert torch.isfinite(loss) and torch.isfinite(entropy).all()
+    # nmc --proposal-run: the prior and the flow score the same rows, atoms included, each on the
+    # measure of its row's pattern, so any flow over the prior's patterns gives finite weights.
+    torch.testing.assert_close(
+        experiment.prior_log_prob(samples), torch.as_tensor(prior.log_prob(rows.numpy()))[:, None]
+    )
+    lower, upper, _ = vnmc_eig(
+        experiment.likelihood,
+        lambda n: {k: v.reshape(n, 1) for k, v in experiment.sample_parameters((n,)).items()},
+        experiment.prior_log_prob,
+        FlowProposal(experiment, guide),
+        experiment.nominal_design.reshape(1, -1),
+        50,
+        64,
+        640,
+    )
+    assert torch.isfinite(lower).all() and torch.isfinite(upper).all()
+    assert lower.mean() < upper.mean()
     dataset = object.__new__(LikelihoodDataset)
     dataset.experiment = experiment
     scores = dataset._compute_prior_log_probs(samples, None)["joint"]

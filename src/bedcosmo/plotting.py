@@ -8658,7 +8658,7 @@ def _load_nmc_run(path):
         raise FileNotFoundError(f"No eig_data_*.json in {artifacts}")
     with open(eig_paths[-1]) as f:
         eig_data = json.load(f)
-    if eig_data.get("eig_method") != "nmc":
+    if eig_data.get("eig_method") not in ("nmc", "vnmc"):
         raise ValueError(f"{eig_paths[-1]} is not an nmc run")
     stamp = os.path.basename(eig_paths[-1])[len("eig_data_") : -len(".json")]
     with np.load(os.path.join(artifacts, f"nmc_samples_{stamp}.npz")) as samples:

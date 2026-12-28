@@ -192,3 +192,18 @@ def test_optimize_designs_climbs_the_likelihood(exp):
     assert (bound > start_bound).all()
     assert (designs >= lower).all() and (designs <= upper).all()
     torch.testing.assert_close(designs.sum(-1), torch.full((2,), 400.0, dtype=torch.float64))
+
+
+def test_prior_log_prob_is_the_density_sampled_from(exp):
+    def model():
+        with pyro.plate("p", 1000):
+            return exp.sample_parameters((1000,))
+
+    trace = poutine.trace(model).get_trace()
+    trace.compute_log_prob()
+    names = exp.cosmo_params
+    theta = torch.stack([trace.nodes[name]["value"] for name in names], dim=-1)
+    recorded = sum(trace.nodes[name]["log_prob"] for name in names)
+    torch.testing.assert_close(exp.prior_log_prob(theta), recorded.to(theta.dtype))
+    theta[:, names.index("z")] = -1.0
+    assert torch.isneginf(exp.prior_log_prob(theta)).all()

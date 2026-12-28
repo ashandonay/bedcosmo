@@ -5,6 +5,9 @@ theta ~ N(0, I_2), y | theta, d ~ N(A(d) theta, s^2 I_3), so EIG(d) = 1/2 log de
 Design optimization uses an allocation model: theta_i ~ N(0, v_i) independently and
 y_i ~ N(theta_i, 1 / x_i), so EIG(x) = 1/2 sum log(1 + v_i x_i), maximized over a box with a fixed
 sum by water-filling.
+
+Variational NMC (``vnmc_eig``) uses the first model, whose posterior is Gaussian too, so the proposal
+can be the exact posterior or a known distortion of it.
 """
 
 import json
@@ -28,6 +31,7 @@ from bedcosmo.nmc import (
     spread_starts,
     swap_check,
     swap_designs,
+    vnmc_eig,
 )
 
 S = 0.5
@@ -884,3 +888,250 @@ def test_budget_excludes_explicit_sample_sizes(monkeypatch):
     monkeypatch.setattr("sys.argv", argv + ["--budget", "1e9", "--n-inner", "1000"])
     with pytest.raises(ValueError, match="drop --n-outer/--n-inner"):
         nmc.main()
+
+
+class _GaussianProposal:
+    """The exact posterior of the linear-Gaussian model, with its mean moved by ``shift`` posterior
+    standard deviations and its width scaled by ``scale``."""
+
+    names = ["a", "b"]
+
+    def __init__(self, shift=0.0, scale=1.0):
+        self.shift, self.scale = shift, scale
+
+    def _posterior(self, y, design):
+        A = design[0] * BASE
+        cov = torch.linalg.inv(torch.eye(2, dtype=torch.float64) + A.T @ A / S**2)
+        L = torch.linalg.cholesky(cov)
+        mean = y @ A @ cov / S**2 + self.shift * L.sum(-1)
+        return torch.distributions.MultivariateNormal(mean, scale_tril=self.scale * L)
+
+    def sample(self, y, design, n):
+        theta = self._posterior(y, design).sample((n,))
+        return theta, self.log_prob(theta, y, design)
+
+    def log_prob(self, theta, y, design):
+        return self._posterior(y, design).log_prob(theta)
+
+
+def _log_standard_normal(theta):
+    return -0.5 * theta.pow(2).sum(-1) - 0.5 * theta.shape[-1] * math.log(2 * math.pi)
+
+
+def _run_vnmc(proposal, n_inner, likelihood=_fixed_cov_likelihood, n_outer=4000, chunk_size=1000):
+    torch.manual_seed(0)
+    return vnmc_eig(
+        likelihood,
+        _sample_prior,
+        _log_standard_normal,
+        proposal,
+        DESIGNS,
+        n_outer,
+        n_inner,
+        chunk_size,
+    )
+
+
+@pytest.mark.parametrize("likelihood", [_fixed_cov_likelihood, _theta_cov_likelihood])
+def test_vnmc_with_the_exact_posterior_needs_one_draw(likelihood):
+    """Every posterior draw has the same weight, p(y | d), so both bounds are the exact term for
+    each observation however few the draws."""
+    lower, upper, inner = _run_vnmc(_GaussianProposal(), 1, likelihood)
+    assert torch.allclose(lower, upper, atol=1e-9)
+    lower_16, _, inner_16 = _run_vnmc(_GaussianProposal(), 16, likelihood)
+    assert torch.allclose(lower, lower_16, atol=1e-9)
+    assert float(inner_16["cv2"].abs().max()) < 1e-9
+    se = lower.std(0) / math.sqrt(len(lower))
+    assert ((lower.mean(0) - _exact_eig()).abs() < 4 * se).all()
+
+
+def test_vnmc_bounds_hold_and_close_for_an_imperfect_proposal():
+    """A proposal off by half a posterior width: the bounds bracket the exact terms, computed on the
+    same draws, and close as n_inner grows."""
+    exact = _run_vnmc(_GaussianProposal(), 1)[0]
+    gaps = []
+    for n_inner in (4, 64):
+        lower, upper, _ = _run_vnmc(_GaussianProposal(shift=0.5, scale=1.3), n_inner)
+        for bound, sign in ((lower, -1), (upper, 1)):
+            error = sign * (bound - exact)
+            assert (error.mean(0) > 0).all()
+        gaps.append((upper - lower).mean(0))
+    assert (gaps[1] < 0.1 * gaps[0]).all()
+    assert (gaps[1] < 0.01).all()
+
+
+def test_vnmc_lower_bound_survives_a_proposal_that_misses_the_posterior():
+    """theta_0 is in the lower bound's inner average, so it stays below the EIG even for a proposal
+    that puts almost nothing where the posterior is, and the open bracket shows the miss."""
+    lower, upper, _ = _run_vnmc(_GaussianProposal(shift=6.0), 64)
+    assert (lower.mean(0) < _exact_eig()).all()
+    assert (upper.mean(0) > _exact_eig() + 1.0).all()
+
+
+def test_vnmc_blocks_and_chunks_do_not_change_what_is_estimated():
+    """n_inner above chunk_size is drawn in chunks for one observation at a time; n_inner below it
+    shares a chunk between observations. The nested subsets are the first draws of each."""
+    proposal = _GaussianProposal(shift=0.5, scale=1.3)
+    exact = _run_vnmc(_GaussianProposal(), 1, n_outer=50)[0]
+    for chunk_size in (100, 256, 5000):
+        lower, upper, inner = _run_vnmc(proposal, 256, n_outer=50, chunk_size=chunk_size)
+        assert list(inner["upper_by_n_inner"]) == [32, 64, 128, 256]
+        assert torch.equal(inner["upper_by_n_inner"][256], upper)
+        # Per observation, 256 draws of this proposal are within a few percent of the evidence.
+        assert ((upper - exact).abs() < 0.5).all() and ((lower - exact).abs() < 0.5).all()
+
+
+def _uniform_box_model(inside_seen):
+    """theta ~ U(0, 1)^2, whose bounds the posterior of a weak measurement runs into."""
+
+    def sample_prior(n):
+        return {
+            "a": torch.rand(n, 1, dtype=torch.float64),
+            "b": torch.rand(n, 1, dtype=torch.float64),
+        }
+
+    def prior_log_prob(theta):
+        inside = ((theta > 0) & (theta < 1)).all(-1)
+        return torch.where(inside, 0.0, -math.inf)
+
+    def likelihood(parameters, designs):
+        for value in parameters.values():
+            inside_seen.append(bool(((value > 0) & (value < 1)).all()))
+        return _fixed_cov_likelihood(parameters, designs)
+
+    return likelihood, sample_prior, prior_log_prob
+
+
+def test_vnmc_gives_draws_outside_the_prior_no_weight():
+    """A proposal that spills past a bounded prior still finds the EIG, and the likelihood is never
+    called outside the prior, where an experiment may not define it."""
+    inside_seen = []
+    likelihood, sample_prior, prior_log_prob = _uniform_box_model(inside_seen)
+    designs, eigs = DESIGNS[2:], []
+    torch.manual_seed(1)
+    lower, upper, _ = vnmc_eig(
+        likelihood,
+        sample_prior,
+        prior_log_prob,
+        _GaussianProposal(scale=1.5),
+        designs,
+        4000,
+        400,
+        40_000,
+    )
+    lower_nmc, upper_nmc, _ = nmc_eig(likelihood, sample_prior, designs, 4000, 100_000, 10_000)
+    assert all(inside_seen)
+    for lo, up in ((lower, upper), (lower_nmc, upper_nmc)):
+        mid = 0.5 * (lo + up)
+        assert float((up - lo).mean()) < 0.02
+        eigs.append((float(mid.mean()), float(mid.std()) / math.sqrt(len(mid))))
+    (vnmc, vnmc_se), (nmc, nmc_se) = eigs
+    assert abs(vnmc - nmc) < 4 * math.hypot(vnmc_se, nmc_se)
+
+
+def test_vnmc_stops_when_no_draw_has_weight():
+    likelihood, sample_prior, prior_log_prob = _uniform_box_model([])
+    with pytest.raises(ValueError, match="misses the posterior"):
+        vnmc_eig(
+            likelihood,
+            sample_prior,
+            prior_log_prob,
+            _GaussianProposal(shift=500.0),
+            DESIGNS,
+            10,
+            8,
+            100,
+        )
+
+
+class _AllocationFlow:
+    """The allocation model's exact posterior, called on contexts [design, y] like a trained flow."""
+
+    def __call__(self, context):
+        allocation, y = context[..., :4], context[..., 4:]
+        prior_var = torch.tensor([1.0, 2.0, 4.0, 8.0], dtype=torch.float64) ** 2
+        var = 1.0 / (1.0 / prior_var + allocation)
+        normal = torch.distributions.Normal(y * allocation * var, var.sqrt())
+        return torch.distributions.Independent(normal, 1)
+
+
+class _ProposalExperiment(_AllocationExperiment):
+    """_AllocationExperiment with what a flow's experiment and prior_log_prob need."""
+
+    name = "num_tracers"
+    device = "cpu"
+    transform_input = False
+    context_dim = 8
+
+    def __init__(self, params):
+        super().__init__()
+        self.cosmo_params = self.target_params = params
+
+    def prior_log_prob(self, samples):
+        scale = torch.tensor([1.0, 2.0, 4.0, 8.0], dtype=torch.float64)
+        return torch.distributions.Normal(0.0, scale).log_prob(samples).sum(-1)
+
+
+def _run_nmc_with_proposal(tmp_path, monkeypatch, flow_params, extra=()):
+    """``main()`` with ``--proposal-run`` on the allocation model: its eig_data and MLflow run."""
+    import mlflow
+
+    from bedcosmo import nmc
+
+    monkeypatch.setenv("SCRATCH", str(tmp_path))
+    mlflow.set_tracking_uri(f"{tmp_path}/bedcosmo/num_tracers/mlruns")
+    mlflow.set_experiment("base")
+    with mlflow.start_run() as run:
+        run_id = run.info.run_id
+    params = [f"t{i}" for i in range(4)]
+    flow_run = mlflow.get_run(run_id)
+
+    def init_experiment(run, run_args, device, checkpoint=None):
+        run_args["design_args"] = {"labels": ["a", "b", "c", "d"]}
+        return _ProposalExperiment(params if checkpoint is None else flow_params)
+
+    monkeypatch.setattr(nmc, "init_experiment", init_experiment)
+    monkeypatch.setattr(nmc, "get_run", lambda rid, exp: (flow_run, {"total_steps": 900}, None))
+    monkeypatch.setattr(nmc, "get_checkpoint", lambda *args: ({"bijector_state": None}, 900))
+    monkeypatch.setattr(nmc, "load_model", lambda exp, step, *args: (_AllocationFlow(), step))
+    argv = ["nmc", "--cosmo-model", "base", "--attach-run-id", run_id, "--device", "cpu"]
+    argv += ["--n-outer", "500", "--proposal-run", "flowrun", "--proposal-step", "700", *extra]
+    monkeypatch.setattr("sys.argv", argv)
+    nmc.main()
+    run = mlflow.get_run(run_id)
+    [eig_path] = Path(run.info.artifact_uri.removeprefix("file://")).glob("eig_data_*.json")
+    return json.loads(eig_path.read_text()), run
+
+
+def test_proposal_run_scores_the_pool_with_the_flow(tmp_path, monkeypatch):
+    eig_data, run = _run_nmc_with_proposal(tmp_path, monkeypatch, [f"t{i}" for i in range(4)])
+    assert eig_data["eig_method"] == run.data.tags["eig_method"] == "vnmc"
+    assert eig_data["n_inner"] == 256
+    # The flow is the exact posterior, so every draw is an effective one and the bracket is shut.
+    proposal = eig_data["proposal"]
+    assert (proposal["run_id"], proposal["step"]) == ("flowrun", 700)
+    assert proposal["ess_median"] == pytest.approx(256)
+    assert proposal["frac_unresolved"] == 0.0
+    pool = eig_data["step_0"]["variable"]
+    designs = torch.tensor(eig_data["input_designs"], dtype=torch.float64)
+    exact = 0.5 * torch.log2(1.0 + designs * torch.tensor([1.0, 4.0, 16.0, 64.0])).sum(-1)
+    assert np.allclose(pool["eigs_lower"], pool["eigs_upper"])
+    error = np.abs(np.array(pool["eigs_avg"]) - exact.numpy())
+    assert (error < 4 * np.array(pool["eigs_std"])).all()
+
+
+def test_proposal_run_does_not_repeat_the_training_draws(tmp_path, monkeypatch):
+    """Training and the vnmc job get the same pyro_seed, and training seeds with pyro_seed + rank."""
+    seeds = []
+    manual_seed = torch.manual_seed
+    monkeypatch.setattr(torch, "manual_seed", lambda s: seeds.append(s) or manual_seed(s))
+    eig_data, run = _run_nmc_with_proposal(tmp_path, monkeypatch, [f"t{i}" for i in range(4)])
+    assert eig_data["seed"] in seeds
+    assert min(seeds) > int(run.data.params["pyro_seed"]) + 1000
+
+
+def test_proposal_run_must_match_the_experiment(tmp_path, monkeypatch):
+    with pytest.raises(ValueError, match="this job needs"):
+        _run_nmc_with_proposal(tmp_path, monkeypatch, ["t1", "t0", "t2", "t3"])
+    with pytest.raises(ValueError, match="--proposal-run"):
+        _run_nmc_with_proposal(tmp_path, monkeypatch, ["t0"], extra=["--optimize-design"])
