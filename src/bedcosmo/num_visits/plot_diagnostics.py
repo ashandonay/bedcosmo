@@ -40,6 +40,7 @@ COMPONENT_COLORS = {
     "Source (Poisson)": "#ff7f0e",
     "Dark current": "#2ca02c",
     "Read noise": "#d62728",
+    "Systematic": "#9467bd",
 }
 
 
@@ -47,6 +48,8 @@ def make_experiment(
     temperature,
     filters_list,
     mag_err_cap=None,
+    galaxy_sigma=2.0,
+    mag_err_sys=0.0,
     device="cpu",
     cosmo_model="bb",
 ):
@@ -73,6 +76,8 @@ def make_experiment(
         cosmo_model=cosmo_model,
         norm_mode="bolometric",
         temperature=temperature,
+        galaxy_sigma=galaxy_sigma,
+        mag_err_sys=mag_err_sys,
         device=device,
         verbose=False,
         cdf_samples=2000,
@@ -120,9 +125,10 @@ def decompose_errors(exp, z_grid):
     """
     Reproduce _magnitude_errors but return each variance component separately.
 
-    noise_total^2 = noise_sky^2 + noise_src^2 + noise_dark^2 + noise_read^2
-    where each component is sum(p_i^2 * var_component_i) under the optimal
-    pixel-weighted SNR.
+    noise_total^2 = noise_sky^2 + noise_src^2 + noise_dark^2 + noise_read^2 + noise_sys^2
+    where each component but the last is sum(p_i^2 * var_component_i) under the optimal
+    pixel-weighted SNR. noise_sys is the noise that alone gives an error of mag_err_sys; it
+    has no per-pixel variance.
     """
     z_tensor = torch.tensor(z_grid, device=exp.device, dtype=torch.float64)
     flux_aa = exp._observed_spectral_flux(z_tensor)
@@ -146,10 +152,12 @@ def decompose_errors(exp, z_grid):
     noise2_dark = (pixels**2 * dark_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
     noise2_read = (pixels**2 * read_var_pp[..., np.newaxis, np.newaxis]).sum(axis=(-2, -1))
 
-    noise2_total = noise2_sky + noise2_src + noise2_dark + noise2_read
+    coeff = 2.5 / np.log(10.0)
+    noise2_sys = (signal * exp.mag_err_sys / coeff) ** 2
+
+    noise2_total = noise2_sky + noise2_src + noise2_dark + noise2_read + noise2_sys
     noise_total = np.sqrt(noise2_total)
     snr = np.where(noise_total == 0, 0.0, signal / noise_total)
-    coeff = 2.5 / np.log(10.0)
     sigma_mag = np.where(snr > 0, coeff / snr, exp.mag_err_cap)
 
     safe_total = np.where(noise2_total > 0, noise2_total, 1.0)
@@ -157,6 +165,7 @@ def decompose_errors(exp, z_grid):
     frac_src = noise2_src / safe_total
     frac_dark = noise2_dark / safe_total
     frac_read = noise2_read / safe_total
+    frac_sys = noise2_sys / safe_total
 
     src_var_avg = pixels.mean(axis=(-2, -1))
 
@@ -164,14 +173,16 @@ def decompose_errors(exp, z_grid):
         "sigma_mag": sigma_mag,
         "mags": mags,
         "frac_sky": frac_sky, "frac_src": frac_src,
-        "frac_dark": frac_dark, "frac_read": frac_read,
+        "frac_dark": frac_dark, "frac_read": frac_read, "frac_sys": frac_sys,
         "pp_sky": sky_var_pp, "pp_src": src_var_avg,
         "pp_dark": dark_var_pp, "pp_read": read_var_pp,
     }
 
 
-def plot_sigma_decomposition(temperature, filters_list):
-    exp = make_experiment(temperature, filters_list)
+def plot_sigma_decomposition(temperature, filters_list, galaxy_sigma, mag_err_sys):
+    exp = make_experiment(
+        temperature, filters_list, galaxy_sigma=galaxy_sigma, mag_err_sys=mag_err_sys
+    )
     z_grid = np.linspace(0.01, 3.0, 500)
     result = decompose_errors(exp, z_grid)
 
@@ -222,6 +233,9 @@ def plot_sigma_decomposition(temperature, filters_list):
         bottom = bottom + result["frac_dark"][:, i]
         ax.fill_between(z_grid, bottom, bottom + result["frac_read"][:, i],
                         color=COMPONENT_COLORS["Read noise"], alpha=0.7, label="Read noise")
+        bottom = bottom + result["frac_read"][:, i]
+        ax.fill_between(z_grid, bottom, bottom + result["frac_sys"][:, i],
+                        color=COMPONENT_COLORS["Systematic"], alpha=0.7, label="Systematic")
         ax.set_ylim(0, 1.05)
         if i == 0:
             ax.set_ylabel("Fractional contribution\nto noise variance", fontsize=10)
@@ -229,11 +243,16 @@ def plot_sigma_decomposition(temperature, filters_list):
         ax.legend(fontsize=8, loc="best")
 
     fig.suptitle(
-        f"Magnitude Error Decomposition: T = {temperature:.0f} K, nominal visits",
+        f"Magnitude Error Decomposition: T = {temperature:.0f} K, nominal visits, "
+        f"galaxy sigma {galaxy_sigma:g} arcsec, systematic {mag_err_sys:g} mag",
         fontsize=14, y=1.01,
     )
     fig.tight_layout()
-    _save(fig, f"sigma_decomposition_T{temperature:.0f}_{''.join(filters_list)}.png")
+    _save(
+        fig,
+        f"sigma_decomposition_T{temperature:.0f}_{''.join(filters_list)}"
+        f"_size{galaxy_sigma:g}_sys{mag_err_sys:g}.png",
+    )
     plt.show()
 
 
@@ -259,12 +278,20 @@ def compute_likelihood_components(exp, z_grid, m_obs, nvisits):
     return log_like, raw_residual_sq
 
 
-def plot_degeneracy(filters_list, temperatures, mag_err_cap, z_decomp):
+def plot_degeneracy(
+    filters_list, temperatures, mag_err_cap, z_decomp, galaxy_sigma, mag_err_sys
+):
     temp_cmap = plt.cm.coolwarm(np.linspace(0.1, 0.9, len(temperatures)))
     z_grid = np.linspace(0.01, 3.0, 1000)
 
     experiments = {
-        T: make_experiment(float(T), filters_list, mag_err_cap=mag_err_cap)
+        T: make_experiment(
+            float(T),
+            filters_list,
+            mag_err_cap=mag_err_cap,
+            galaxy_sigma=galaxy_sigma,
+            mag_err_sys=mag_err_sys,
+        )
         for T in temperatures
     }
 
@@ -309,7 +336,11 @@ def plot_degeneracy(filters_list, temperatures, mag_err_cap, z_decomp):
 
     fig.tight_layout()
     cap_str = f"cap{mag_err_cap}" if mag_err_cap is not None else "nocap"
-    _save(fig, f"degeneracy_decomposition_multiT_{''.join(filters_list)}_{cap_str}.png")
+    _save(
+        fig,
+        f"degeneracy_decomposition_multiT_{''.join(filters_list)}_{cap_str}"
+        f"_size{galaxy_sigma:g}_sys{mag_err_sys:g}.png",
+    )
     plt.show()
 
 
@@ -406,6 +437,13 @@ def _parse_cap(s):
     return None if s.lower() == "none" else float(s)
 
 
+def _add_noise_args(p):
+    p.add_argument("--galaxy-sigma", type=float, default=2.0,
+                   help="Gaussian width of the galaxy (arcsec)")
+    p.add_argument("--mag-err-sys", type=float, default=0.0,
+                   help="Systematic magnitude error, added in quadrature (mag)")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -418,6 +456,7 @@ def build_parser():
     p = sub.add_parser("sigma-decomposition", help="Magnitude-error noise breakdown")
     p.add_argument("--temperature", type=float, default=5000.0)
     p.add_argument("--filters", type=str, default="u,g")
+    _add_noise_args(p)
 
     p = sub.add_parser("degeneracy", help="High-z degeneracy residual + log-likelihood")
     p.add_argument("--filters", type=str, default="u,g")
@@ -425,6 +464,7 @@ def build_parser():
     p.add_argument("--mag-err-cap", type=str, default="10.0",
                    help="Magnitude error cap (float or 'none')")
     p.add_argument("--z-decomp", type=float, nargs="+", default=[0.3, 0.6, 1.2, 2.0])
+    _add_noise_args(p)
 
     p = sub.add_parser("blackbody-sed", help="Redshifted blackbody SED with LSST filters")
     p.add_argument("--temperatures", type=float, nargs="+", default=[5000.0, 10000.0])
@@ -439,13 +479,20 @@ def main(argv=None):
     if args.plot == "filter-flux":
         plot_filter_flux(args.temperature, args.filters.split(","))
     elif args.plot == "sigma-decomposition":
-        plot_sigma_decomposition(args.temperature, args.filters.split(","))
+        plot_sigma_decomposition(
+            args.temperature,
+            args.filters.split(","),
+            galaxy_sigma=args.galaxy_sigma,
+            mag_err_sys=args.mag_err_sys,
+        )
     elif args.plot == "degeneracy":
         plot_degeneracy(
             filters_list=args.filters.split(","),
             temperatures=[int(t) for t in args.temperatures],
             mag_err_cap=_parse_cap(args.mag_err_cap),
             z_decomp=args.z_decomp,
+            galaxy_sigma=args.galaxy_sigma,
+            mag_err_sys=args.mag_err_sys,
         )
     elif args.plot == "blackbody-sed":
         plot_blackbody_sed(args.temperatures, args.redshifts)

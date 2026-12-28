@@ -3,9 +3,11 @@
 The mean depends on theta alone; the diagonal covariance on theta and the visits. Broadcasting
 theta (n, 1) against designs (1, D) agrees with every pair evaluated alone, and unnorm_lfunc is
 the same density laid out on bayesdesign grids. The magnitude errors are a closed form of a
-matched filter over the pixels of a postage stamp, differentiable in the visits.
+matched filter over the pixels of a postage stamp plus a systematic error, differentiable in
+the magnitudes and the visits.
 """
 
+import argparse
 import contextlib
 
 import numpy as np
@@ -16,7 +18,13 @@ import torch
 
 from bedcosmo.nmc import optimize_designs
 from bedcosmo.num_visits.experiment import s0, sbar
-from bedcosmo.util import init_experiment
+from bedcosmo.num_visits.plot_diagnostics import decompose_errors
+from bedcosmo.util import (
+    add_config_args,
+    finalize_train_run_args,
+    init_experiment,
+    load_train_config,
+)
 
 _MODELS = {
     "bb": ("prior_args_gamma.yaml", "bolometric"),
@@ -24,17 +32,20 @@ _MODELS = {
 }
 
 
-@pytest.fixture(scope="module", params=list(_MODELS))
-def exp(request):
-    prior, norm_mode = _MODELS[request.param]
+def _experiment(cosmo_model, **kwargs):
+    prior, norm_mode = _MODELS[cosmo_model]
     return init_experiment(
         cosmo_exp="num_visits",
         prior_args_path=prior,
         design_args_path="design_args_3d.yaml",
-        cosmo_model=request.param,
-        norm_mode=norm_mode,
-        device="cpu",
+        cosmo_model=cosmo_model,
+        **{"norm_mode": norm_mode, "device": "cpu", **kwargs},
     )
+
+
+@pytest.fixture(scope="module", params=list(_MODELS))
+def exp(request):
+    return _experiment(request.param)
 
 
 def _draws(exp, n=5, n_designs=3):
@@ -147,9 +158,10 @@ def test_magnitude_errors_match_a_sum_over_pixels(exp, monkeypatch, cap):
     np.testing.assert_allclose(errors.numpy(), expected, rtol=1e-12)
 
 
-@pytest.mark.parametrize("cap", [10.0, None])
-def test_magnitude_error_gradient_matches_finite_differences(exp, monkeypatch, cap):
+@pytest.mark.parametrize("cap, sys", [(10.0, 0.0), (None, 0.0), (10.0, 0.005), (None, 0.005)])
+def test_magnitude_error_gradient_matches_finite_differences(exp, monkeypatch, cap, sys):
     monkeypatch.setattr(exp, "mag_err_cap", cap)
+    monkeypatch.setattr(exp, "mag_err_sys", sys)
     nvisits = (exp.nominal_design * torch.tensor([[[0.1]], [[1.0]]])).expand(2, len(MAGS), -1)
     nvisits = nvisits.double().clone().requires_grad_(True)
     mags = MAGS[:, None]
@@ -161,15 +173,123 @@ def test_magnitude_error_gradient_matches_finite_differences(exp, monkeypatch, c
     torch.testing.assert_close(grad, (up - down) / (2 * h), rtol=1e-6, atol=0)
 
 
-@pytest.mark.parametrize("cap", [10.0, None])
-def test_band_without_visits_is_undetected_with_a_finite_gradient(exp, monkeypatch, cap):
+@pytest.mark.parametrize("cap, sys", [(10.0, 0.0), (None, 0.0), (10.0, 0.005), (None, 0.005)])
+def test_band_without_visits_is_undetected_with_a_finite_gradient(exp, monkeypatch, cap, sys):
     monkeypatch.setattr(exp, "mag_err_cap", cap)
+    monkeypatch.setattr(exp, "mag_err_sys", sys)
+    mags = MAGS[:, None].clone().requires_grad_(True)
     nvisits = torch.zeros(exp.num_filters, dtype=torch.float64, requires_grad=True)
-    errors = exp._magnitude_errors(MAGS[:, None], nvisits)
-    (grad,) = torch.autograd.grad(errors.sum(), nvisits)
+    errors = exp._magnitude_errors(mags, nvisits)
     undetected = cap if cap is not None else 2.5 / np.log(10) / 1e-10
     torch.testing.assert_close(errors, torch.full_like(errors, undetected))
-    torch.testing.assert_close(grad, torch.zeros_like(grad))
+    for grad in torch.autograd.grad(errors.sum(), (mags, nvisits)):
+        torch.testing.assert_close(grad, torch.zeros_like(grad))
+
+
+def test_default_errors_are_those_of_a_2_arcsec_galaxy_without_systematics(exp):
+    errors = exp._magnitude_errors(
+        torch.tensor([[18.0], [24.0], [28.0]], dtype=torch.float64), exp.nominal_design
+    )
+    # From 0.15.0, before the size and the systematic error were settings (u, g, r).
+    expected = [
+        [0.001032696446558509, 0.0002727151557075048, 0.0002443632344806402],
+        [0.21645508465333677, 0.04903478374242086, 0.05123841426678969],
+        [8.60990598960177, 1.9484870096728948, 2.0381081282267237],
+    ]
+    np.testing.assert_allclose(errors.numpy(), expected, rtol=1e-10)
+
+
+def test_smaller_galaxies_have_smaller_errors_when_faint():
+    mags = torch.tensor([[24.0], [26.0]], dtype=torch.float64)
+    errors = []
+    for sigma in (2.0, 1.0, 0.5, 0.25):
+        exp = _experiment("bb", galaxy_sigma=sigma)
+        errors.append(exp._magnitude_errors(mags, exp.nominal_design))
+    assert (torch.stack(errors).diff(dim=0) < 0).all()
+
+
+SYS = 0.005
+
+
+@pytest.fixture
+def exp_sys(exp, monkeypatch):
+    monkeypatch.setattr(exp, "mag_err_sys", SYS)
+    return exp
+
+
+def test_systematic_error_adds_in_quadrature(exp, monkeypatch):
+    mags = torch.tensor([[14.0], [18.0], [22.0], [25.0]], dtype=torch.float64)
+    photon = exp._magnitude_errors(mags, exp.nominal_design)
+    monkeypatch.setattr(exp, "mag_err_sys", SYS)
+    errors = exp._magnitude_errors(mags, exp.nominal_design)
+    torch.testing.assert_close(errors, (photon**2 + SYS**2).sqrt(), rtol=1e-12, atol=0)
+    assert (photon[0] < 0.1 * SYS).all()  # bright: the systematic error dominates
+    torch.testing.assert_close(errors[0], torch.full_like(errors[0], SYS), rtol=5e-3, atol=0)
+
+
+def test_systematic_error_does_not_shrink_with_visits(exp_sys):
+    mags = torch.tensor([[18.0], [22.0]], dtype=torch.float64)
+    few, many = (exp_sys._magnitude_errors(mags, exp_sys.nominal_design * k) for k in (1, 100))
+    assert (many > SYS).all()
+    # Only the photon and sky part falls as 1 / sqrt(visits).
+    torch.testing.assert_close(many**2 - SYS**2, (few**2 - SYS**2) / 100, rtol=1e-8, atol=0)
+
+
+def test_cap_bounds_the_error_with_its_systematic_part(exp, monkeypatch):
+    monkeypatch.setattr(exp, "mag_err_cap", 0.1)
+    monkeypatch.setattr(exp, "mag_err_sys", 0.08)
+    mags = torch.tensor([[14.0], [30.0], [float("inf")]], dtype=torch.float64)
+    errors = exp._magnitude_errors(mags, exp.nominal_design)
+    assert (errors[0] < 0.1).all()
+    torch.testing.assert_close(errors[1:], torch.full_like(errors[1:], 0.1))
+    monkeypatch.setattr(exp, "mag_err_sys", 0.2)  # above the cap on its own
+    errors = exp._magnitude_errors(mags, exp.nominal_design)
+    torch.testing.assert_close(errors, torch.full_like(errors, 0.1))
+
+
+def test_gradients_in_magnitudes_are_finite_and_match_finite_differences(exp_sys):
+    mags = MAGS[:, None].expand(-1, exp_sys.num_filters).clone().requires_grad_(True)
+    (grad,) = torch.autograd.grad(
+        exp_sys._magnitude_errors(mags, exp_sys.nominal_design).sum(), mags
+    )
+    with torch.no_grad():
+        up, down = (
+            exp_sys._magnitude_errors(mags + h, exp_sys.nominal_design) for h in (1e-4, -1e-4)
+        )
+    assert (grad[:3] > 0).all()  # detected: fainter, larger error
+    torch.testing.assert_close(grad, (up - down) / 2e-4, rtol=1e-6, atol=0)
+
+
+@pytest.mark.parametrize("kwargs", [{"galaxy_sigma": 0.0}, {"mag_err_sys": -0.01}])
+def test_unphysical_noise_settings_raise(kwargs):
+    with pytest.raises(ValueError, match=next(iter(kwargs))):
+        _experiment("bb", **kwargs)
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        ([], (2.0, 0.0)),
+        (["--galaxy-sigma", "0.5", "--mag-err-sys", "0.005"], (0.5, 0.005)),
+    ],
+)
+def test_train_args_and_cli_flags_reach_the_noise_model(argv, expected):
+    config = load_train_config("num_visits", "bb")
+    parser = argparse.ArgumentParser()
+    add_config_args(parser, config, skip_keys=set())
+    args, unknown = parser.parse_known_args(argv)
+    run_args = finalize_train_run_args(vars(args), config, unknown_argv=unknown)
+    noise = {k: run_args[k] for k in ("galaxy_sigma", "mag_err_sys", "mag_err_cap")}
+    exp = _experiment("bb", **noise)
+    assert (exp.galaxy_sigma, exp.mag_err_sys) == expected
+
+
+def test_diagnostic_decomposition_adds_up_to_the_magnitude_errors():
+    exp = _experiment("bb", galaxy_sigma=0.5, mag_err_sys=SYS)
+    parts = decompose_errors(exp, np.array([0.02, 0.1, 0.3]))
+    errors = exp._magnitude_errors(torch.tensor(parts["mags"]), exp.nominal_design)
+    np.testing.assert_allclose(parts["sigma_mag"], errors.numpy(), rtol=1e-10)
+    np.testing.assert_allclose(parts["frac_sys"], (SYS / errors.numpy()) ** 2, rtol=1e-10)
 
 
 def test_optimize_designs_climbs_the_likelihood(exp):

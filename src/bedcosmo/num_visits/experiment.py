@@ -163,6 +163,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         n_exp_per_visit=2,
         read_noise=8.8,
         dark_current=0.2,
+        galaxy_sigma=2.0,
+        mag_err_sys=0.0,
         mag_err_cap=10.0,
         device="cuda:0",
         transform_input=False,
@@ -300,6 +302,12 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.stamp_size = stamp_size
         self.read_noise = read_noise
         self.dark_current = dark_current
+        self.galaxy_sigma = float(galaxy_sigma)
+        if self.galaxy_sigma <= 0:
+            raise ValueError(f"galaxy_sigma must be positive (arcsec), got {galaxy_sigma}")
+        self.mag_err_sys = float(mag_err_sys)
+        if self.mag_err_sys < 0:
+            raise ValueError(f"mag_err_sys must be non-negative (mag), got {mag_err_sys}")
         self.mag_err_cap = mag_err_cap
         self.n_exp_per_visit = n_exp_per_visit
         self.exposure_time = exposure_time
@@ -886,7 +894,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
     @profile_method
     def _calculate_base_profile(self):
-        gal = galsim.Gaussian(flux=1.0, sigma=2.0)
+        gal = galsim.Gaussian(flux=1.0, sigma=self.galaxy_sigma)
         psf = galsim.Gaussian(fwhm=0.67)
         profile = galsim.Convolve([gal, psf])
         image = galsim.ImageD(self.stamp_size, self.stamp_size, scale=self.pixel_scale)
@@ -1576,6 +1584,9 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
             SNR^2 = N (F sum(p^2))^2 / (F sum(p^3) + B sum(p^2)).
 
+        The systematic error ``mag_err_sys`` adds in quadrature whatever the visits, and
+        ``mag_err_cap`` bounds the total.
+
         ``mags`` and ``nvisits`` are (..., num_filters) and broadcast. Differentiable in both.
         """
         flux = 10.0 ** (-0.4 * (mags - self._zeropoints)) * self.visit_time
@@ -1585,6 +1596,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
             / (flux * self._stamp_m3 + self._background_var * self._stamp_m2)
         )
         coeff = 2.5 / math.log(10.0)
+        # sigma^2 = (coeff / SNR)^2 + mag_err_sys^2, written as an SNR^2.
+        snr2 = snr2 / (1.0 + snr2 * (self.mag_err_sys / coeff) ** 2)
         # Bound SNR^2 rather than the error, so gradients stay finite at zero flux or visits.
         if self.mag_err_cap is not None:
             snr2 = snr2.clamp(min=(coeff / self.mag_err_cap) ** 2)

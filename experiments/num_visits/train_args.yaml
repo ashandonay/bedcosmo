@@ -36,6 +36,8 @@ bb:
   step_freq: 1
   checkpoint_step_freq: 1000
   n_particles_per_device: 10
+  galaxy_sigma: 2.0
+  mag_err_sys: 0.0
   mag_err_cap: 10
   central_params:
     z: 1.0
@@ -77,6 +79,8 @@ bbt:
   step_freq: 1
   checkpoint_step_freq: 1000
   n_particles_per_device: 10
+  galaxy_sigma: 2.0
+  mag_err_sys: 0.0
   mag_err_cap: 10
   central_params:
     z: 1.0
@@ -117,6 +121,8 @@ bbtm:
   step_freq: 1
   checkpoint_step_freq: 1000
   n_particles_per_device: 10
+  galaxy_sigma: 2.0
+  mag_err_sys: 0.0
   mag_err_cap: 10
   central_params:
     z: 1.0
@@ -162,6 +168,8 @@ empirical:
   step_freq: 1
   checkpoint_step_freq: 1000
   n_particles_per_device: 25
+  galaxy_sigma: 2.0
+  mag_err_sys: 0.0
   mag_err_cap: 10
   cdf_bins: 5000
   cdf_samples: 1000000
