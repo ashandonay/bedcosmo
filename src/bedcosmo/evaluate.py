@@ -175,6 +175,9 @@ class Evaluator:
             checkpoint=eval_checkpoint,
             **self.experiment_args
         )
+        sed_prior = getattr(self.experiment, "sed_prior", None)
+        if sed_prior is not None:
+            sed_prior.held_out = True  # a flow that memorized its training rows must not look good
         # Small pools plot EIG per design as scatter points; judged on the configured
         # pool, before nominal is added. None means decide by size.
         self.eigs_scatter = len(self.experiment.designs) < 50 if eigs_scatter is None else eigs_scatter
@@ -917,10 +920,8 @@ class Evaluator:
     def _marginal_prior_physical_samples(self, num_samples: int) -> np.ndarray:
         """Physical cosmo-parameter matrix for marginal prior entropy estimation.
 
-        Empirical GPU prior pools are subsampled *without replacement* so k-NN
-        entropy is not biased by duplicate rows (with-replacement pool draws
-        collapse neighbor distances at large ``num_samples``). Other experiments
-        use :meth:`BaseExperiment.get_prior_samples`.
+        An empirical SED prior is drawn with the eval seed, so every call scores the same
+        rows. Other experiments use :meth:`BaseExperiment.get_prior_samples`.
 
         Clamped to the prior bounds; estimator paths want
         :meth:`_marginal_prior_physical_and_mask` instead.
@@ -934,38 +935,23 @@ class Evaluator:
 
         The prior counterpart to :meth:`_marginal_knn_coords_and_mask`. KDE
         smoothing kernels do not respect the catalog bounds, so a small fraction
-        of pool draws land outside an ``EmpiricalPrior``'s support. Clamping
+        of prior draws land outside an ``EmpiricalPrior``'s support. Clamping
         them stacks every offender onto the identical bound value, which is
         exactly the tie pattern that collapses k-NN (see
         ``BaseExperiment._sanitize_physical_samples``). Callers reduce the mask
         over their own columns and drop the failing rows.
         """
         exp = self.experiment
-        pool = getattr(exp, "prior_pool", None)
         sed_prior = getattr(exp, "sed_prior", None)
-        n_want = int(num_samples)
-
-        param_samples = None
-        if sed_prior is not None or pool is not None:
-            src = sed_prior.pool if sed_prior is not None else pool
-            n_pool = int(src.pool.shape[0])
-            n_draw = min(n_want, n_pool)
-            gen = torch.Generator(device=src.pool.device)
-            gen.manual_seed(int(self.seed))
-            if sed_prior is not None:
-                rows = sed_prior.sample_unique(n_draw, generator=gen)
-            else:
-                from bedcosmo.num_visits.empirical.sed_prior import sample_prior_pool_unique
-
-                rows = sample_prior_pool_unique(pool, n_draw, generator=gen)
-            params = exp._prior_rows_to_param_dict(rows, (n_draw,))
+        if sed_prior is not None:
+            rows = sed_prior.draw(num_samples, self.seed)
+            params = exp._prior_rows_to_param_dict(rows, (num_samples,))
             param_samples = torch.stack(
                 [params[k].squeeze(-1) for k in exp.cosmo_params], dim=-1
             )
             exp.apply_multipliers(param_samples)
-
-        if param_samples is None:
-            phys = exp.get_prior_samples(num_samples=n_want).samples
+        else:
+            phys = exp.get_prior_samples(num_samples=num_samples).samples
             param_samples = torch.as_tensor(phys, dtype=torch.float64)
 
         valid = exp._physical_samples_valid_mask(param_samples)

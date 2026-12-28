@@ -191,8 +191,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.prior_kde_path = None
         self.artifacts_dir = artifacts_dir
         self.sed_prior: EmpiricalSedPrior | None = None
-        # False draws every prior sample fresh: from the prior flow instead of its cache, and
-        # from the empirical prior instead of its fixed pool of rows. bedcosmo.nmc needs that.
+        # False draws every prior-flow sample fresh instead of from its cache; bedcosmo.nmc needs that.
         self.prior_flow_use_cache = True
         self._init_input_transform_options(
             input_transform_type=input_transform_type,
@@ -403,8 +402,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         # bank and the common observed-frame filter grid have been initialized.
         if self.cosmo_model == "empirical" and "z" in self.prior_feature_names:
             z_index = self.prior_feature_names.index("z")
-            z_min = max(0.0, float(self.prior_pool.bounds_min[z_index].cpu()))
-            z_max = float(self.prior_pool.bounds_max[z_index].cpu())
+            z_min = max(0.0, float(self.sed_prior.bounds_min[z_index]))
+            z_max = float(self.sed_prior.bounds_max[z_index])
             required_min, required_max = _required_template_rest_range(
                 wlen_common_aa,
                 transmission_array,
@@ -425,8 +424,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         defaults = {"z": 1.0}
         if self.cosmo_model == "empirical":
             if self._prior_parameterization == "weights":
-                representative = self.prior_pool.pool[0].detach().cpu().tolist()
-                defaults = dict(zip(self.prior_feature_names, representative))
+                central = self.sed_prior.native_flow.central_row()
+                defaults = dict(zip(self.prior_feature_names, central.tolist()))
             else:
                 defaults = mode_central_params_from_artifact(self.sed_prior_artifact)
             if self.global_rank == 0 and self.verbose:
@@ -479,10 +478,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
     @property
     def sed_prior_artifact(self):
         return self.sed_prior.artifact if self.sed_prior is not None else None
-
-    @property
-    def prior_pool(self):
-        return self.sed_prior.pool if self.sed_prior is not None else None
 
     @property
     def prior_feature_names(self):
@@ -603,7 +598,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         artifacts_dir=None,
         cosmo_model=None,
         prior_pool_size=65536,
-        prior_pool_seed=7,
         template_param=DEFAULT_TEMPLATE_PARAM_12D,
         template_norm_min=None,
         template_norm_max=None,
@@ -655,7 +649,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                 parameters or {},
                 prior_root=prior_root,
                 prior_pool_size=int(prior_pool_size),
-                prior_pool_seed=int(prior_pool_seed),
                 template_param=template_param,
                 template_norm_min=template_norm_min,
                 template_norm_max=template_norm_max,
@@ -761,7 +754,6 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         *,
         prior_root: Path,
         prior_pool_size: int,
-        prior_pool_seed: int,
         template_param: str,
         template_norm_min: float | None,
         template_norm_max: float | None,
@@ -791,19 +783,17 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         kde_path = prior_root / SED_PRIOR_KDE_NATIVE_FILENAME
         if self.global_rank == 0 and self.verbose:
             print(f"Loading empirical prior from {prior_root}")
-            print(f"  density_type={density_type}; pool n={prior_pool_size}")
+            print(f"  density_type={density_type}; {prior_pool_size} rows drawn at a time")
         if normalize_prior_source(density_type) == "joint_pattern_flow":
             self.sed_prior = EmpiricalSedPrior.from_joint_path(
                 prior_root / JOINT_SPLINE_PRIOR_FILENAME,
-                pool_size=int(prior_pool_size),
-                pool_seed=int(prior_pool_seed),
+                pool_size=prior_pool_size,
                 device=self.device,
             )
         else:
             self.sed_prior = EmpiricalSedPrior.from_kde_path(
                 kde_path,
-                pool_size=int(prior_pool_size),
-                pool_seed=int(prior_pool_seed),
+                pool_size=prior_pool_size,
                 device=self.device,
             )
         self.prior_kde_path = self.sed_prior.path
@@ -839,18 +829,10 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                     latex_labels.append(name)
 
         if normalize_prior_source(density_type) == PRIOR_SOURCE_FLOW:
-            loaded = self.sed_prior.enable_flow_prior(
-                prior_pool_size,
-                seed=prior_pool_seed,
-                device=self.device,
-                flow_dir=prior_root,
-            )
+            loaded = self.sed_prior.enable_flow_prior(prior_root)
             if self.global_rank == 0 and self.verbose:
                 names = ", ".join(p.name for p in loaded.values())
-                print(
-                    f"  loaded flows: {names}; "
-                    f"rebuilt pool (n={prior_pool_size}) from native flow"
-                )
+                print(f"  loaded flows: {names}")
 
         wave_rest, template_stack, _ = load_eazy_template_bank(
             template_param,
@@ -876,8 +858,8 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                     f"Parameter '{name}' not in KDE feature_names {self.prior_feature_names}"
                 )
             idx = name_to_idx[name]
-            low = float(self.prior_pool.bounds_min[idx].cpu())
-            high = float(self.prior_pool.bounds_max[idx].cpu())
+            low = float(self.sed_prior.bounds_min[idx])
+            high = float(self.sed_prior.bounds_max[idx])
             span = max(high - low, 1e-12)
             pad = max(1e-6, 0.02 * span)
             prior[name] = EmpiricalPrior(low - pad, high + pad, device=self.device)
@@ -1425,16 +1407,11 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         """
         Sample parameters from analytic prior, prior flow, or empirical prior.
 
-        The empirical prior indexes its pool of rows, or draws new ones from the fitted density
-        when ``prior_flow_use_cache`` is False.
+        The empirical prior returns rows it has not returned before.
         """
         if self.cosmo_model == "empirical" and self.sed_prior is not None:
             n = int(np.prod(sample_shape)) if sample_shape else 1
-            if self.prior_flow_use_cache:
-                rows = self.sed_prior.sample_batch(n)
-            else:
-                rows = self.sed_prior.sample_fresh(n)
-            return self._prior_rows_to_param_dict(rows, sample_shape)
+            return self._prior_rows_to_param_dict(self.sed_prior.sample_batch(n), sample_shape)
 
         if use_prior_flow and self.prior_flow is not None:
             # The flow is a prior on z alone (sequential design), as in pyro_model.

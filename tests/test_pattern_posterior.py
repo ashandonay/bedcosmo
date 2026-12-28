@@ -171,12 +171,36 @@ def test_joint_prior_pool_snapshot_and_frozen_source_resolution(prior, tmp_path)
         frozen / "joint_spline_prior.pt", pool_size=1000, device="cpu"
     )
     assert loaded.parameterization == "weights"
-    assert loaded.pool.pool.shape == (1000, 5)
     assert loaded.uses_flow_prior()
-    assert torch.isfinite(loaded.log_prob(loaded.pool.pool, use_flow=True)).all()
-    assert loaded.rows_to_param_dict(loaded.pool.pool[:10], loaded.feature_names, (10,))[
-        "z"
-    ].shape == (10, 1)
+    rows = loaded.sample_batch(1000)
+    assert rows.shape == (1000, 5)
+    assert torch.isfinite(loaded.log_prob(rows, use_flow=True)).all()
+    assert loaded.rows_to_param_dict(rows[:10], loaded.feature_names, (10,))["z"].shape == (10, 1)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_joint_prior_on_gpu_matches_cpu(prior, tmp_path):
+    rows = prior.sample(4000, seed=3)
+    scores, central = prior.log_prob(rows), prior.central_row()
+    ids, groups, jacobian = prior.gaussianize(rows)
+    on_gpu = JointPriorFlow.load(tmp_path / "joint_spline_prior.pt").to("cuda")
+    np.testing.assert_allclose(on_gpu.log_prob(rows), scores, atol=1e-3)
+    np.testing.assert_allclose(on_gpu.gaussianize(rows)[2], jacobian, atol=1e-3)
+    np.testing.assert_allclose(on_gpu.degaussianize(ids, groups), rows, atol=1e-3)
+    np.testing.assert_allclose(on_gpu.central_row(), central, atol=1e-5)
+    # Same density: means agree within 5 standard errors.
+    drawn = on_gpu.sample(4000, seed=3)
+    error = np.sqrt((rows.var(axis=0) + drawn.var(axis=0)) / 4000)
+    assert (np.abs(drawn.mean(axis=0) - rows.mean(axis=0)) < 5 * error).all()
+
+
+def test_central_row_is_the_most_common_continuous_pattern(prior):
+    row = prior.central_row()
+    assert (row[:3] > 0).all() and np.isclose(row[:3].sum(), 1)  # pattern [1, 1, 1], 30 of 61
+    assert np.isfinite(prior.log_prob(row[None])).all()
+    prior.metadata["counts"][-1] = 100
+    atom_heavy = JointPriorFlow(prior.metadata, prior.groups)
+    np.testing.assert_array_equal(atom_heavy.central_row(), row)  # never the atom
 
 
 def test_colocated_joint_prior_snapshots_its_own_template_bank(prior, tmp_path):
@@ -243,23 +267,23 @@ def test_num_visits_physical_forward_model_and_joint_eig_terms(prior, tmp_path, 
     assert experiment.cosmo_params == prior.metadata["feature_names"]
     assert Path(experiment.sed_prior.path) == artifacts / "empirical/joint_spline_prior.pt"
     assert experiment.prior_args["parameters"]["z"]["plot"] == {"lower": 0.0, "upper": 2.0}
-    assert len(experiment.sed_prior.pool.pool) == 1000
     rows = experiment.sed_prior.sample_batch(100)
     fractions, log_s, z = experiment._empirical_rows_to_physical(rows, (100,))
     torch.testing.assert_close(fractions, rows[:, :3])
     torch.testing.assert_close(log_s, rows[:, 3])
     torch.testing.assert_close(z, rows[:, 4])
-    # Pool rows by default (training); nmc turns the switch off and gets new rows. The atom's row
-    # is the prior's own point mass, so it repeats either way.
-    pool = {tuple(r) for r in experiment.sed_prior.pool.pool.tolist()}
-    pool.discard(tuple(prior.metadata["atomic_rows"][-1]))
-    for use_cache in (True, False):
-        experiment.prior_flow_use_cache = use_cache
-        drawn = torch.cat(list(experiment.sample_parameters((200,)).values()), dim=-1)
-        in_pool = sum(tuple(r) in pool for r in drawn.tolist())
-        assert drawn.shape == (200, 5)
-        assert in_pool > 150 if use_cache else in_pool == 0
-    experiment.prior_flow_use_cache = True
+    # The forward model gets new rows on every call, across the 1000-row pool's refills. Only the
+    # atom's row, the prior's own point mass, repeats.
+    drawn = [tuple(r) for r in rows.tolist()]
+    for _ in range(3):
+        samples = LikelihoodDataset(
+            experiment, n_particles_per_device=500, designs=experiment.nominal_design[None],
+            device="cpu", evaluation=True,
+        )[0][0]
+        drawn += [tuple(r) for r in samples.reshape(-1, 5).tolist()]
+    atom = tuple(prior.metadata["atomic_rows"][-1])
+    continuous = [r for r in drawn if r != atom]
+    assert len(drawn) == 1600 and len(set(continuous)) == len(continuous) > 1000
     traced = pyro.poutine.trace(experiment.pyro_model).get_trace(experiment.nominal_design)
     assert torch.isfinite(traced.nodes["magnitudes"]["value"]).all()
     spec = pattern_prior_spec(prior)

@@ -103,7 +103,6 @@ def test_empirical_prior_requires_explicit_flux_unit_scale():
             {},
             prior_root=Path("unused"),
             prior_pool_size=1,
-            prior_pool_seed=0,
             template_param="unused.param",
             template_norm_min=None,
             template_norm_max=None,

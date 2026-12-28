@@ -13,10 +13,7 @@ import yaml
 from bedcosmo.custom_dist import EmpiricalPrior
 from bedcosmo.transform import Bijector
 from bedcosmo.util import get_experiment_config_path
-from bedcosmo.num_visits.empirical.sed_prior import (
-    build_gpu_prior_pool,
-    sample_prior_batch,
-)
+from bedcosmo.num_visits.empirical.sed_prior import EmpiricalSedPrior
 from bedcosmo.num_visits.empirical.simplex import (
     PARAMETERIZATION_CLR,
     PARAMETERIZATION_ILR,
@@ -69,28 +66,21 @@ def kde_artifact():
     return artifact
 
 
-def test_build_gpu_prior_pool_shape_and_simplex(kde_artifact):
+def test_kde_prior_rows_shape_and_simplex(kde_artifact):
     param = get_parameterization(kde_artifact)
     feature_names = _expected_feature_names(param)
-    pool = build_gpu_prior_pool(kde_artifact, 2000, seed=0, device="cpu")
-    assert pool.pool.shape == (2000, len(feature_names))
-    assert pool.n_templates == N_TEMPLATES
-    assert pool.feature_names == feature_names
+    prior = EmpiricalSedPrior(kde_artifact, pool_size=2000)
+    rows = prior.sample_batch(2000)
+    assert rows.shape == (2000, len(feature_names))
+    assert prior.n_templates == N_TEMPLATES
+    assert prior.feature_names == feature_names
     a, _, _ = split_feature_matrix(
-        pool.pool.cpu().numpy(),
+        rows.numpy(),
         N_TEMPLATES,
         parameterization=param,
     )
     assert np.all(a >= -1e-9)
     assert np.allclose(a.sum(axis=1), 1.0, atol=1e-5)
-
-
-def test_sample_prior_batch_on_device(kde_artifact):
-    n_features = len(_expected_feature_names(get_parameterization(kde_artifact)))
-    pool = build_gpu_prior_pool(kde_artifact, 500, seed=1, device="cpu")
-    rows = sample_prior_batch(pool, 128)
-    assert rows.shape == (128, n_features)
-    assert rows.device == pool.pool.device
 
 
 def test_empirical_prior_bijector_bracket():
@@ -130,7 +120,6 @@ def test_empirical_transform_input_loads_build_prior_bijector(kde_artifact):
         "prior_dir": str(KDE_PATH.parent.resolve()),
         "flux_unit_scale": 1e-17,
         "prior_pool_size": 512,
-        "prior_pool_seed": 0,
         "parameters": {},
     }
     models_path = get_experiment_config_path("num_visits", "models.yaml")
@@ -172,7 +161,6 @@ def test_numvisits_eazy_init_and_magnitudes():
         "prior_dir": str(KDE_PATH.parent.resolve()),
         "flux_unit_scale": 1e-17,
         "prior_pool_size": 512,
-        "prior_pool_seed": 0,
         "parameters": {},
     }
     models_path = get_experiment_config_path("num_visits", "models.yaml")

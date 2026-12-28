@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.15.0] - 2026-12-27
+
+### Changed
+
+- num_visits' empirical prior gives every row out once, in training and evaluation. A pool of `prior_pool_size` rows is
+  drawn again when it runs out, where one pool used to serve the whole run and the posterior flow memorized it. This adds
+  about 25 ms per training step at the defaults on an RTX 3090.
+- `eval` scores num_visits flows on prior rows drawn with seeds that training never uses. Runs trained on a fixed pool get
+  a lower EIG than their earlier evaluations: 6.5 bits instead of 12.2 at the nominal design for one 88,000-step run.
+- Prior flows run on the experiment's device. They used to draw their rows on the CPU.
+- The default central galaxy of the joint spline priors is a typical row of the prior's most common template pattern. It
+  used to be the first row of the pool, so it changed with the pool seed.
+
+### Removed
+
+- `prior_pool_seed` in `prior_args`, and `--prior-pool-seed`. The rows follow `pyro_seed` in training and `--seed` in
+  evaluation. Saved `prior_args.yaml` files that still have it load, and it has no effect.
+- `EmpiricalPriorPool`, `build_gpu_prior_pool`, `sample_prior_batch`, `sample_prior_pool_unique` and
+  `EmpiricalSedPrior.sample_fresh`. Use `EmpiricalSedPrior.draw(n, seed)` or `sample_batch(n)`.
+- `--prior-pool-size` and `--prior-pool-seed` of `diagnostic_plots.py`, and `--prior-pool-size` of
+  `visualize_central_sed.py`.
+
 ## [0.14.1] - 2026-12-27
 
 ### Fixed

@@ -87,19 +87,12 @@ def main():
         ),
     )
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
-    parser.add_argument(
-        "--prior-pool-size",
-        type=int,
-        default=4096,
-        help="Smaller than training default for faster init (SED plot does not use the pool).",
-    )
     parser.add_argument("--dpi", type=int, default=150)
     args = parser.parse_args()
 
     train = _load_yaml("train_args.yaml")["empirical"]
     central_params = train.get("central_params")
     prior_args = _load_yaml("prior_args_empirical.yaml")
-    prior_args["prior_pool_size"] = int(args.prior_pool_size)
     design_args = _load_yaml("design_args.yaml")
 
     print("central_params override:", central_params or "(KDE prior marginal modes)")

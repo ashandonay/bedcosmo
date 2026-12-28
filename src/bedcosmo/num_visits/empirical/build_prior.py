@@ -282,7 +282,6 @@ def main() -> None:
             "template_norm_max": normalization["wave_max_aa"],
             "flux_unit_scale": 1.0e-17,
             "prior_pool_size": 65536,
-            "prior_pool_seed": 7,
             "constraints": {},
         }
         (source / "prior_args.yaml").write_text(yaml.safe_dump(config, sort_keys=False))

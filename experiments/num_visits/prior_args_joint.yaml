@@ -6,8 +6,7 @@ template_param: desi8.param
 template_norm_min: 3600.0
 template_norm_max: 4200.0
 flux_unit_scale: 1.0e-17
-prior_pool_size: 65536
-prior_pool_seed: 7
+prior_pool_size: 65536  # rows drawn at a time; each is used once
 parameters:
   a1:
     distribution:

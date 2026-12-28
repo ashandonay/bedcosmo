@@ -53,9 +53,7 @@ def main():
         designs = designs[keep]
     n_designs = len(designs)
 
-    generator = torch.Generator(device=exp.sed_prior.pool.pool.device)
-    generator.manual_seed(args.seed)
-    rows = exp.sed_prior.sample_unique(args.outer, generator=generator)
+    rows = exp.sed_prior.draw(args.outer, args.seed)
     a, log_s, z = exp._empirical_rows_to_physical(rows, (args.outer,))
     with torch.no_grad():
         flux = exp._observed_spectral_flux(z, a=a, log_s=log_s)

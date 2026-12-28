@@ -417,7 +417,7 @@ ComparisonPlotter(cosmo_exp="num_tracers", mlflow_exp="<exp>").compare_eig_bound
 ], colors=["tab:blue", "tab:orange"])
 ```
 
-The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`, which `pyro_model` also samples from. Its output shapes say what depends on what: a covariance without theta axes (num_tracers `emulator_covariance: fiducial`, or scaling mode) is factored once per design and the inner sum is a matrix product, so a design takes under a second on one RTX 3090 at `--n-outer 2000 --n-inner 1000000` (34 designs in 27 s; ~17 s per design on CPU). A covariance that follows theta (`emulator_covariance: cosmology`) needs a Cholesky factor per (draw, design) pair and costs far more; use a GPU and fewer inner draws, checking the bracket. Prior draws are always fresh: the prior-flow cache and num_visits' pool of empirical prior rows, which training reuses, are bypassed.
+The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`, which `pyro_model` also samples from. Its output shapes say what depends on what: a covariance without theta axes (num_tracers `emulator_covariance: fiducial`, or scaling mode) is factored once per design and the inner sum is a matrix product, so a design takes under a second on one RTX 3090 at `--n-outer 2000 --n-inner 1000000` (34 designs in 27 s; ~17 s per design on CPU). A covariance that follows theta (`emulator_covariance: cosmology`) needs a Cholesky factor per (draw, design) pair and costs far more; use a GPU and fewer inner draws, checking the bracket. Prior draws are always fresh: the prior-flow cache, which training reuses, is bypassed.
 
 | Flag | Description | Default |
 |------|-------------|---------|

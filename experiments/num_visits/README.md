@@ -242,7 +242,7 @@ Both variants then share the same noise model:
 
 Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair.
 
-With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE) on the CPU, not from the `prior_pool_size` rows training reuses. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
+With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE), as training and evaluation do. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
 
 NMC gives the **joint** EIG over every sampled parameter. For EIG on a subset such as `z` alone, use a focused guide with an ILR prior. This task requires integrating over the SED parameters given `z`.
 
@@ -267,7 +267,11 @@ fractions with `K-1` log-ratio coordinates.
 - **`flow`** uses a trained normalizing flow over the ILR features. Train the native and Gaussianized checkpoints with `python -m bedcosmo.num_visits.empirical.train_sed_prior_flow --space both` and select them with `--prior-density-type flow`.
 - **`kde`** uses the fitted ILR density in `ilr_kde.joblib`.
 
-Either way, training draws from a GPU-resident pool of prior samples (drawn from the flow, or KDE samples) and integrates the template SEDs on the GPU. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
+Either way, training draws rows from that density and integrates the template SEDs on the GPU.
+
+**No prior row is used twice.** Rows come from a pool of `prior_pool_size` (default 65,536) that is drawn again when it runs out; with the default 25 particles x 100 designs that is every 26 steps. On an RTX 3090 a pool of the joint spline takes 0.65 s, about 25 ms per step, while a flow call for a single step's rows would take 0.36 s. Before 0.15.0 one pool served the whole run, and the posterior flow memorized it: after 88,000 steps one run's EIG bound at the nominal design was 12.2 bits on its training pool and 6.5 bits on new rows.
+
+Evaluation draws its own rows the same way, with seeds that training never uses, so the EIG it reports is for rows the flow has not seen. This also holds for runs trained on a fixed pool: evaluated again, they report a lower EIG than before. See [`empirical/README.md`](../../src/bedcosmo/num_visits/empirical/README.md).
 
 ### Select an empirical prior
 
@@ -329,9 +333,9 @@ The marginal posterior entropy is a nested Monte Carlo estimate: outer samples
 `y ~ p(y|d)` and, for each, `K` guide samples whose subset marginal entropy is
 estimated and averaged.
 
-For the empirical prior (flow or KDE), prior rows are drawn **without replacement**
-from the GPU sample pool (up to pool size) so k-NN entropy is not biased by
-duplicate pool rows. The prior sample count tracks `marginal_inner_samples * marginal_outer_y`
+For the empirical prior (flow or KDE), the prior rows are drawn from the density with
+the eval seed, so no row repeats and k-NN entropy is not biased by
+duplicates. The prior sample count tracks `marginal_inner_samples * marginal_outer_y`
 (with a floor of 4096), matching the posterior MC depth rather than a fixed 20k.
 Per design, inner posterior samples are drawn for each outer ``y ~ p(y|d)``;
 k-NN entropy is computed per outer ``y`` (on ``K`` samples) and averaged over
