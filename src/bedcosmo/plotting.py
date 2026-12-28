@@ -2365,8 +2365,9 @@ class RunPlotter(BasePlotter):
                 f"plot_posterior_full_range expects physical-space samples, got "
                 f"param_space={bundle['meta']['param_space']!r} in {bundle['path']}"
             )
+        # The released num_visits priors have no ``parameters`` block.
         with open(os.path.join(artifacts_dir, "prior_args.yaml")) as f:
-            prior_params = yaml.safe_load(f)["parameters"]
+            prior_params = yaml.safe_load(f).get("parameters", {})
 
         names = [str(p) for p in bundle["param_names"]]
         n = len(names)

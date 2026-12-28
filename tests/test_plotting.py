@@ -444,6 +444,31 @@ class TestRunPlotter:
         assert len(list(tmp_path.glob("posterior_full_range_step100_*.png"))) == 1
         plt.close(fig)
 
+    def test_plot_posterior_full_range_without_prior_parameters(self, run_plotter, tmp_path):
+        """The released num_visits priors have no ``parameters`` block: axes take the
+        parameter names and no prior bounds are drawn."""
+        from bedcosmo.artifacts import make_posterior_samples_path, save_posterior_samples
+
+        artifacts = tmp_path / "artifacts"
+        artifacts.mkdir()
+        (artifacts / "prior_args.yaml").write_text(
+            "prior_dir: /priors/desi8\ndensity_type: joint_pattern_flow\n"
+        )
+        rng = np.random.default_rng(3)
+        save_posterior_samples(
+            make_posterior_samples_path(str(artifacts), step=5),
+            theta=rng.normal([0.1, 0.7], [0.01, 0.05], size=(1, 1, 5000, 2)),
+            y=np.zeros((1, 1, 6)), design=np.zeros((1, 6)),
+            series_names=["nominal"], param_names=["a1", "z"],
+            meta={"step": 5, "param_space": "physical", "generated_by": "Evaluator.run"},
+        )
+        with patch.object(run_plotter, "_get_artifacts_dir", return_value=str(artifacts)):
+            fig = run_plotter.plot_posterior_full_range(display="nominal", save_dir=str(tmp_path))
+        axes = np.array(fig.axes).reshape(2, 2)
+        assert [ax.get_xlabel() for ax in axes[1]] == ["a1", "z"]
+        assert "outside prior" not in axes[0, 0].texts[0].get_text()
+        plt.close(fig)
+
     def test_plot_posterior_full_range_max_scatter(self, run_plotter, tmp_path):
         """max_scatter thins only the 2D dots; the 1D histograms count every sample."""
         from matplotlib.collections import PathCollection
