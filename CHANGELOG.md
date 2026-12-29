@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.15.2] - 2026-12-28
+
+### Added
+
+- num_visits: `galaxy_sigma` (`--galaxy-sigma`, arcsec) sets the Gaussian width of the galaxies in the noise model. It was
+  fixed at 2.0, which is still the default.
+- num_visits: `mag_err_sys` (`--mag-err-sys`, mag) adds a systematic error in quadrature to every band's magnitude error. It
+  does not shrink with visits, and `mag_err_cap` bounds the total. The default of 0.0 leaves the errors as they were.
+- `plot_diagnostics.py`'s `sigma-decomposition` and `degeneracy` plots take both flags, put them in the file name, and
+  `sigma-decomposition` shows the systematic part.
+
 ## [0.15.1] - 2026-12-28
 
 ### Changed
