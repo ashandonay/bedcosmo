@@ -566,11 +566,11 @@ def _drop_nmc_outliers(axis, max_gap):
     keep = (upper - lower).mean(1) <= max_gap
     print(f"{axis['label']}: dropped {int((~keep).sum())} of {len(keep)} outer draws "
           f"(NMC - PCE gap > {max_gap:g} bits)")
-    mid = 0.5 * (lower + upper)[keep]
+    lower = lower[keep]
     with open(axis["eig_data_path"]) as f:
         eig_data = json.load(f)
     nominal_index, added = eig_data["nominal_index"], added_nominal_row(eig_data)
-    eigs, std = mid.mean(0), mid.std(0) / np.sqrt(len(mid))
+    eigs, std = lower.mean(0), lower.std(0) / np.sqrt(len(lower))
     nominal_eig = None if nominal_index is None else float(eigs[nominal_index])
     if added is not None:  # the axis designs leave this row out
         eigs, std = np.delete(eigs, added), np.delete(std, added)
@@ -5733,8 +5733,8 @@ class ComparisonPlotter(BasePlotter):
     ):
         """NMC/PCE EIG over a shared design pool in three tiers, designs ranked by the first run.
 
-        Top: EIG (bound midpoint) with its ±1σ outer-sample error and the PCE lower to NMC
-        upper band. Middle: the bound gap ``upper − lower`` on a log scale, the inner-sample
+        Top: EIG (the PCE lower bound) with its ±1σ outer-sample error, and a band up to the NMC
+        upper bound. Middle: the bound gap ``upper − lower`` on a log scale, the inner-sample
         bias left in each design's estimate. Bottom: the design values, one row per design
         dimension. Only ``nmc`` eig_data records the bounds (``eigs_lower`` / ``eigs_upper``).
         The nominal row the job adds to the pool is left out, as in the other comparisons.
@@ -8687,7 +8687,7 @@ def _load_nmc_run(path):
     return {
         "n_outer": eig_data["n_outer"],
         "n_inner": eig_data["n_inner"],
-        "sigma": float((0.5 * (lower + upper)).mean(1).std()),
+        "sigma": float(lower.mean(1).std()),
         "gap": float((upper - lower).mean()),
         "budget": eig_data.get("budget"),
     }
@@ -8697,7 +8697,7 @@ def plot_nmc_sweep(groups, budget):
     """Error budget at a fixed T = N x M from a sweep of nmc runs over inner draws M (bits).
 
     Unlike ``plot_nmc_allocation`` this assumes no rate: the inner bias at each M is the measured
-    pool-mean NMC - PCE gap (an upper bound on the midpoint's bias) from the run with the most
+    pool-mean NMC - PCE gap (an upper bound on the PCE bound's bias) from the run with the most
     outer draws at that M, joined log-linearly; outer noise is sigma sqrt(M/T), with sigma from
     the run with the most inner draws. The bias depends only on M, so the runs need not be at
     T. Stars mark runs made at T (within 1%); diamonds mark ``--budget`` runs at their pilot's

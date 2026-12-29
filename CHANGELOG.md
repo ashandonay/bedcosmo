@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.17.0] - 2026-12-28
+
+### Changed
+
+- `nmc` and `vnmc` report the lower and the upper bound, each with its error, in the log, `eig_data` and MLflow
+  (`optimal_eig_upper`, `nominal_eig_upper`, `optimized_eig_upper`) and no longer their midpoint. The best design is the one
+  with the highest lower bound. A few undersampled observations can raise the mean upper bound by any amount: on one
+  num_visits pool the midpoint's best design was 0.12 bits worse than the nominal one, the lower bound's 0.13 better.
+  `eigs_avg`, `optimal_eig` and `nominal_eig` now hold the lower bound, so they are lower than an earlier run's by half the
+  bracket.
+- `nmc --optimize-design` picks its starts and its answer, and runs the swap check, by the lower bound, which it already
+  climbed. `--budget` sizes the outer sample from the lower bound's spread.
+
 ## [0.16.0] - 2026-12-28
 
 ### Added

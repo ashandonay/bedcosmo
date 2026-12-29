@@ -143,10 +143,12 @@ def test_allocation_bias_matches_a_paired_large_n_inner_run():
             _fixed_cov_likelihood, _sample_prior, DESIGNS, 5000, n_inner, chunk_size
         )
     a = nmc_allocation(*runs[256], 5000 * 256)
-    drop = (runs[256][1] - runs[8192][1]).mean(1)
-    se = float(drop.std() / math.sqrt(5000))
     assert a["status"] == "resolved"
-    assert abs(a["bias"] - float(drop.mean())) < 3 * se + 0.2 * float(drop.mean())
+    # The lower bound is too low by as much as the upper one is too high.
+    for change in (runs[256][1] - runs[8192][1], runs[8192][0] - runs[256][0]):
+        drop = change.mean(1)
+        se = float(drop.std() / math.sqrt(5000))
+        assert abs(a["bias"] - float(drop.mean())) < 3 * se + 0.2 * float(drop.mean())
 
 
 def test_allocation_bounds_an_unresolved_bias_and_needs_two_chunks():
@@ -505,7 +507,7 @@ def test_swap_check_is_inconclusive_when_one_draw_swamps_a_swap(monkeypatch, out
 
     def spiked(*args):
         lower, upper, inner = nmc_eig(*args)
-        upper[0, 1] += outlier  # one outer draw of the first swap
+        lower[0, 1] += outlier  # one outer draw of the first swap
         return lower, upper, inner
 
     monkeypatch.setattr(nmc, "nmc_eig", spiked)
@@ -695,7 +697,7 @@ def test_optimize_stops_at_an_inconclusive_swap_check(tmp_path, monkeypatch, cap
         lower, upper, inner = nmc_eig(*args)
         calls.append(len(calls))
         if len(calls) == 3:  # after the pool and the final scoring
-            upper[0, 1:] += 1e4
+            lower[0, 1:] += 1e4
         return lower, upper, inner
 
     monkeypatch.setattr(nmc, "nmc_eig", spiked)
@@ -1118,6 +1120,30 @@ def test_proposal_run_scores_the_pool_with_the_flow(tmp_path, monkeypatch):
     assert np.allclose(pool["eigs_lower"], pool["eigs_upper"])
     error = np.abs(np.array(pool["eigs_avg"]) - exact.numpy())
     assert (error < 4 * np.array(pool["eigs_std"])).all()
+
+
+def test_reports_both_bounds_and_ranks_by_the_lower(tmp_path, monkeypatch, capsys):
+    """One observation that blows up a poor design's upper bound does not make it the best."""
+    from bedcosmo import nmc
+
+    def spiked(*args):
+        lower, upper, inner = vnmc_eig(*args)
+        upper[0, int(lower.mean(0).argmin())] += 1e5
+        return lower, upper, inner
+
+    monkeypatch.setattr(nmc, "vnmc_eig", spiked)
+    eig_data, run = _run_nmc_with_proposal(tmp_path, monkeypatch, [f"t{i}" for i in range(4)])
+    pool = eig_data["step_0"]["variable"]
+    best, nominal = int(np.argmax(pool["eigs_lower"])), eig_data["nominal_index"]
+    assert int(np.argmax(pool["eigs_upper"])) != best
+    assert eig_data["optimal_design"] == eig_data["input_designs"][best]
+    assert pool["eigs_avg"] == pool["eigs_lower"]
+    metrics, log = run.data.metrics, capsys.readouterr().out
+    for name, i in (("optimal", best), ("nominal", nominal)):
+        assert eig_data[f"{name}_eig"] == metrics[f"{name}_eig"] == pool["eigs_lower"][i]
+        assert eig_data[f"{name}_eig_upper"] == metrics[f"{name}_eig_upper"]
+        assert eig_data[f"{name}_eig_upper"] == pool["eigs_upper"][i]
+        assert f"upper bound {pool['eigs_upper'][i]:.4f}" in log
 
 
 def test_proposal_run_does_not_repeat_the_training_draws(tmp_path, monkeypatch):

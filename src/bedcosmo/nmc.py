@@ -15,8 +15,9 @@ Two estimators come from the same draws and bracket the true EIG in expectation 
     PCE (lower):  p(y | d) ~ (1/(M+1)) sum_{j=0..M} p(y | theta_j, d), including theta_0
 
 NMC overshoots because the log of a noisy average is too low on average (Jensen); PCE is capped
-at log(M+1). Their gap is the inner-sample error and closes as M grows. The job reports both and
-their midpoint (``eigs_avg``), in bits.
+at log(M+1). Their gap is the inner-sample error and closes as M grows. The job reports both, in
+bits, and ranks designs by the lower one: a few outer draws whose evidence is badly undersampled can
+raise the mean upper bound by any amount, but no draw can raise the lower one above log(M+1).
 
 How (``nmc_eig`` -> ``_nmc_bounds``):
 
@@ -78,11 +79,11 @@ the climb restarts from it, and the check is repeated on the new best design. Wi
 screen and the final scoring use the chosen N* and M*, as does a ``fixed`` climb; a stochastic one
 keeps its own sizes per step. The budget sets that split, not the job's total cost.
 
-Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_avg``,
-``eigs_std``, ``eigs_lower``, ``eigs_upper`` under ``step_0``, plus ``allocation``, ``budget`` and
-``optimized``), ``nmc_samples_<stamp>.npz`` with the per-outer-draw lower and upper terms, and
-``nmc_allocation_<stamp>.png``. Compare EIGs within one run; across runs each carries its own
-outer noise and bias.
+Outputs (in the run's artifacts): ``eig_data_<stamp>.json`` in bits (per-design ``eigs_lower``,
+``eigs_upper`` and their errors under ``step_0``, where ``eigs_avg``, the EIG every plot reads, is the
+lower bound; plus ``allocation``, ``budget`` and ``optimized``), ``nmc_samples_<stamp>.npz`` with the
+per-outer-draw lower and upper terms, and ``nmc_allocation_<stamp>.png``. Compare EIGs within one
+run; across runs each carries its own outer noise and bias.
 
 Run as a job with ``./submit.sh nmc <cosmo_exp> <cosmo_model>``, or ``vnmc`` for a flow proposal (flags
 and examples in the README).
@@ -445,15 +446,14 @@ def nmc_allocation(lower, upper, inner, budget):
     mean squared error at ``budget`` = n_outer x n_inner draws.
 
     With N outer and M inner draws, MSE ~ sigma^2 / N + (b / M)^2. sigma is the standard deviation
-    of the per-draw pool-mean midpoint. The bias comes from the pool-mean NMC estimate on nested
+    of the per-draw pool-mean lower bound. The bias comes from the pool-mean NMC estimate on nested
     subsets of the inner sample, U(m) = EIG + b / m, whose differences do not involve the true
     EIG: from the last subset m to all M draws it drops by U(m) - U(M) = b (1/m - 1/M), so the
     bias at M is b / M = drop / (M/m - 1). At N = T / M the MSE is smallest at
 
         M* = (2 b^2 T / sigma^2)^(1/3),   N* = T / M*,
 
-    where sigma / sqrt(N*) = sqrt(2) b / M*. The bias is the NMC bound's, which bounds the
-    midpoint's, so M* leans high.
+    where sigma / sqrt(N*) = sqrt(2) b / M*. The PCE bound's bias is -b / M to the same order.
 
     The 1/M rate is Rainforth et al.'s asymptotic one. When rare prior draws dominate the inner
     sum the bias falls more slowly, as M^-alpha with alpha < 1, until M samples them; 1/M then
@@ -507,7 +507,7 @@ def nmc_allocation(lower, upper, inner, budget):
     resolved = last > 2.0 * last_se
     bias = (last if resolved else max(last, 0.0) + 2.0 * last_se) / (sizes[-1] / sizes[-2] - 1.0)
     b = bias * sizes[-1]
-    sigma = float((0.5 * (lower + upper)).mean(1).std())
+    sigma = float(lower.mean(1).std())
     n_inner_opt = (2.0 * b**2 * budget / sigma**2) ** (1.0 / 3.0)
     n_outer_opt = budget / n_inner_opt
     return {
@@ -771,13 +771,14 @@ def swap_designs(design, lower, upper):
 
 
 def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner, chunk_size):
-    """Whether moving a finite amount between two coordinates of ``design`` (k,) raises its EIG.
+    """Whether moving a finite amount between two coordinates of ``design`` (k,) raises its EIG
+    (its lower bound, which the climb follows too).
 
     A climb follows the gradient, so it cannot see a gain that only a large enough move pays for.
     The design and its ``swap_designs`` are scored on the same fresh draws. A swap counts as better
     if its paired gain is above ``SWAP_MIN_GAIN`` and 3 standard errors. If none is, but the noise
     leaves room for a gain above ``SWAP_MAX_HIDDEN_GAIN`` (gain plus 3 standard errors), the check is
-    inconclusive: a few outer draws with a huge PCE-NMC bracket can swamp every difference.
+    inconclusive.
 
     Returns:
         dict: ``design``, ``n_swaps``, ``passed`` (no swap is better, and the noise hides none),
@@ -796,11 +797,10 @@ def swap_check(likelihood, sample_prior, design, lower, upper, n_outer, n_inner,
     if len(swaps) == 0:
         return {**check, "best_swap": None, "gain": None, "gain_std": None}
     with torch.no_grad():
-        lo, up, _ = nmc_eig(
+        eig, _, _ = nmc_eig(
             likelihood, sample_prior, torch.cat([design[None], swaps]), n_outer, n_inner, chunk_size
         )
-    mid = 0.5 * (lo + up) / math.log(2)
-    diff = mid[:, 1:] - mid[:, :1]
+    diff = (eig[:, 1:] - eig[:, :1]) / math.log(2)
     gain, gain_std = diff.mean(0), diff.std(0) / math.sqrt(n_outer)
     better = (gain > SWAP_MIN_GAIN) & (gain > 3 * gain_std)
     highest = gain + 3 * gain_std
@@ -911,6 +911,40 @@ def _allocation_in_bits(allocation):
     out = {k: v / math.log(2) if k in keys else v for k, v in allocation.items()}
     out.update({k: [v / math.log(2) for v in allocation[k]] for k in lists})
     return out
+
+
+def _eig_columns(lower, upper):
+    """eig_data's per-design entries from the bounds' per-draw terms (n_outer, D), in bits.
+
+    ``eigs_avg`` and ``eigs_std`` are the names every experiment's eig_data and plots use for the EIG
+    and its standard error: here the lower bound's.
+    """
+    root_n = math.sqrt(len(lower))
+    return {
+        "eigs_avg": lower.mean(0).tolist(),
+        "eigs_std": (lower.std(0) / root_n).tolist(),
+        "eigs_lower": lower.mean(0).tolist(),
+        "eigs_upper": upper.mean(0).tolist(),
+        "eigs_upper_std": (upper.std(0) / root_n).tolist(),
+    }
+
+
+def _design_eig(name, eigs, i):
+    """``<name>_eig*`` entries: design ``i`` of ``_eig_columns``' output."""
+    return {
+        f"{name}_eig": eigs["eigs_avg"][i],
+        f"{name}_eig_std": eigs["eigs_std"][i],
+        f"{name}_eig_upper": eigs["eigs_upper"][i],
+        f"{name}_eig_upper_std": eigs["eigs_upper_std"][i],
+    }
+
+
+def _bounds_text(name, entries):
+    """``_design_eig``'s entries for the job log."""
+    eig, std, upper, upper_std = (
+        entries[f"{name}_eig{suffix}"] for suffix in ("", "_std", "_upper", "_upper_std")
+    )
+    return f"lower bound {eig:.4f} +/- {std:.4f}, upper bound {upper:.4f} +/- {upper_std:.4f} bits"
 
 
 def main():
@@ -1138,13 +1172,11 @@ def main():
 
         # eig_data's EIGs are in bits, like the flow evaluator's.
         lower, upper = (t.cpu().numpy() / math.log(2) for t in (lower, upper))
-        mid = 0.5 * (lower + upper)
-        eigs_avg, eigs_std = mid.mean(0), mid.std(0) / math.sqrt(args.n_outer)
-        best = int(np.argmax(eigs_avg))
+        eigs = _eig_columns(lower, upper)
+        best = int(np.argmax(eigs["eigs_avg"]))
         designs = experiment.designs.cpu().numpy()
         summary = {
-            "optimal_eig": float(eigs_avg[best]),
-            "optimal_eig_std": float(eigs_std[best]),
+            **_design_eig("optimal", eigs, best),
             "optimal_design": designs[best].tolist(),
         }
         optimized = None
@@ -1152,7 +1184,9 @@ def main():
             region = design_region(
                 run_args["design_args"], device, f"{artifacts_dir}/{DESIGN_PROVENANCE_ARTIFACT}"
             )
-            picks = spread_starts(designs, eigs_avg, region[0].cpu().numpy(), args.optimize_starts)
+            picks = spread_starts(
+                designs, lower.mean(0), region[0].cpu().numpy(), args.optimize_starts
+            )
             starts = experiment.designs[torch.as_tensor(picks)].to(torch.float64)
             n_pool_starts = len(starts)
 
@@ -1203,7 +1237,7 @@ def main():
                         args.n_inner,
                         args.chunk_size,
                     )
-                i_found = int((opt_lower + opt_upper)[:, : len(found)].mean(0).argmax())
+                i_found = int(opt_lower[:, : len(found)].mean(0).argmax())
                 check = swap_check(
                     experiment.likelihood,
                     sample_prior,
@@ -1249,11 +1283,11 @@ def main():
                     flush=True,
                 )
             opt_lower, opt_upper = (t.cpu().numpy() / math.log(2) for t in (opt_lower, opt_upper))
-            opt_mid = 0.5 * (opt_lower + opt_upper)
+            opt_eigs = _eig_columns(opt_lower, opt_upper)
             n_found = len(found)
-            pool_starts = opt_mid[:, n_found : n_found + n_pool_starts]
+            pool_starts = opt_lower[:, n_found : n_found + n_pool_starts]
             i_start = n_found + int(np.argmax(pool_starts.mean(0)))
-            gain = opt_mid[:, i_found] - opt_mid[:, i_start]
+            gain = opt_lower[:, i_found] - opt_lower[:, i_start]
             endpoint_spread = float((found.max(0).values - found.min(0).values).max())
             if endpoint_spread > 0.02:
                 print(
@@ -1269,13 +1303,9 @@ def main():
                 "n_pool_starts": n_pool_starts,
                 "designs": found.cpu().numpy().tolist(),
                 # Fresh-draw scores of designs then starts, in bits.
-                "eigs_avg": opt_mid.mean(0).tolist(),
-                "eigs_std": (opt_mid.std(0) / math.sqrt(args.n_outer)).tolist(),
-                "eigs_lower": opt_lower.mean(0).tolist(),
-                "eigs_upper": opt_upper.mean(0).tolist(),
+                **opt_eigs,
                 "optimal_design": found[i_found].cpu().numpy().tolist(),
-                "optimal_eig": float(opt_mid[:, i_found].mean()),
-                "optimal_eig_std": float(opt_mid[:, i_found].std() / math.sqrt(args.n_outer)),
+                **_design_eig("optimal", opt_eigs, i_found),
                 # Paired with the best pool start on the same draws.
                 "gain_over_pool": float(gain.mean()),
                 "gain_over_pool_std": float(gain.std() / math.sqrt(args.n_outer)),
@@ -1319,21 +1349,12 @@ def main():
             "nominal_added": len(designs) > n_configured,
             "eval_step": 0,
             # No training step: step_0 keeps the eig_data layout the comparison plots read.
-            "step_0": {
-                "variable": {
-                    "eigs_avg": eigs_avg.tolist(),
-                    "eigs_std": eigs_std.tolist(),
-                    "eigs_lower": lower.mean(0).tolist(),
-                    "eigs_upper": upper.mean(0).tolist(),
-                    **summary,
-                }
-            },
+            "step_0": {"variable": {**eigs, **summary}},
             **summary,
         }
         if nominal_index is not None:
             eig_data["nominal_design"] = designs[nominal_index].tolist()
-            eig_data["nominal_eig"] = float(eigs_avg[nominal_index])
-            eig_data["nominal_eig_std"] = float(eigs_std[nominal_index])
+            eig_data.update(_design_eig("nominal", eigs, nominal_index))
         if optimized is not None:
             eig_data["optimized"] = optimized
         eig_path = f"{artifacts_dir}/eig_data_{stamp}.json"
@@ -1351,11 +1372,13 @@ def main():
 
         bracket = float(np.max(upper.mean(0) - lower.mean(0)))
         mlflow.log_metric("optimal_eig", summary["optimal_eig"])
+        mlflow.log_metric("optimal_eig_upper", summary["optimal_eig_upper"])
         mlflow.log_metric("max_bracket_width", bracket)
         if prediction_stats:
             mlflow.log_metrics(prediction_stats)
         if nominal_index is not None:
             mlflow.log_metric("nominal_eig", eig_data["nominal_eig"])
+            mlflow.log_metric("nominal_eig_upper", eig_data["nominal_eig_upper"])
         if proposal_stats is not None:
             mlflow.log_metric("frac_unresolved", proposal_stats["frac_unresolved"])
         print(f"Wrote {eig_path}")
@@ -1364,21 +1387,20 @@ def main():
             f"(shrink it with --n-inner if it rivals the differences between designs)."
         )
         print(
-            f"Optimal design {summary['optimal_design']}: {summary['optimal_eig']:.4f} "
-            f"+/- {summary['optimal_eig_std']:.4f} bits"
+            f"Optimal design by the lower bound {summary['optimal_design']}: "
+            f"{_bounds_text('optimal', summary)}"
         )
         if nominal_index is not None:
-            print(
-                f"Nominal: {eig_data['nominal_eig']:.4f} +/- {eig_data['nominal_eig_std']:.4f} bits"
-            )
+            print(f"Nominal: {_bounds_text('nominal', eig_data)}")
         if optimized is not None:
             mlflow.log_metric("optimized_eig", optimized["optimal_eig"])
+            mlflow.log_metric("optimized_eig_upper", optimized["optimal_eig_upper"])
             mlflow.log_metric("optimized_gain", optimized["gain_over_pool"])
             print(
-                f"Optimized design {optimized['optimal_design']}: {optimized['optimal_eig']:.4f} "
-                f"+/- {optimized['optimal_eig_std']:.4f} bits, "
+                f"Optimized design {optimized['optimal_design']}: "
+                f"{_bounds_text('optimal', optimized)}; "
                 f"{optimized['gain_over_pool']:+.4f} +/- {optimized['gain_over_pool_std']:.4f} "
-                f"over the best start (paired, fresh draws)"
+                f"over the best start (lower bounds, paired, fresh draws)"
             )
         a = allocation
         if a is None:
