@@ -204,7 +204,7 @@ Unlike the blackbody model, absolute brightness is a **free amplitude** (`log_c_
 
 Photometric uncertainties are derived from a matched-filter signal-to-noise calculation on a simulated postage stamp:
 
-1. A Gaussian galaxy profile (sigma = 2 arcsec) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered once, when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
+1. A Gaussian galaxy profile of width `galaxy_sigma` (sigma in arcsec, default 2.0; the half-light radius is 1.18 times this) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered once, when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
 2. Source counts per pixel are `F * p`, with `F` from the model magnitude, the zeropoint, and the total exposure time (`N_visits * t_visit`, where `t_visit = 30 s` by default: 2 exposures of 15 s each).
 3. Noise variance per pixel sums four terms:
    - **Sky background**: `sbar * N_visits * t_visit * (pixel_scale)^2`, where `sbar` is the dark-sky brightness in counts/s/arcsec^2.
@@ -216,9 +216,15 @@ Photometric uncertainties are derived from a matched-filter signal-to-noise calc
    `SNR = F * m2 / sqrt(F * m3 + B * m2)`
 
    where `B` is the sum of the other three variances. `F` and `B` are both proportional to `N_visits`, so `SNR` grows as `sqrt(N_visits)` at any brightness.
-5. The magnitude error is `sigma_m = (2.5 / ln 10) / SNR`, so `sigma_m` falls as `1 / sqrt(N_visits)`. It is capped at `mag_err_cap` (default 10 mag, effectively undetectable), which also covers a source with no flux or a band with no visits, and floored at `1e-6`. With `mag_err_cap=None` there is no cap, and those two cases get `sigma_m = 1.1e10`.
+5. The photon and sky noise give an error of `(2.5 / ln 10) / SNR`, which falls as `1 / sqrt(N_visits)`. A systematic error `mag_err_sys` (mag, default 0.0) is added in quadrature, the same in every band and for any number of visits:
 
-The errors are computed in torch on the experiment's device and are differentiable in the visits, which `./submit.sh nmc --optimize-design` needs. Where the cap binds, the gradient is zero.
+   `sigma_m^2 = ((2.5 / ln 10) / SNR)^2 + mag_err_sys^2`
+
+   The total is capped at `mag_err_cap` (default 10 mag, effectively undetectable), which also covers a source with no flux or a band with no visits, and floored at `1e-6`. With `mag_err_cap=None` there is no cap, and those two cases get `sigma_m = 1.1e10`.
+
+Set both in `train_args.yaml`, or on the command line with `--galaxy-sigma` and `--mag-err-sys`. The defaults treat every galaxy as large: at `galaxy_sigma: 2.0` the 6.2 arcsec stamp holds only 77% of the flux (99% at 1.0, 100% at 0.5 and below), and one r-band visit reaches 22.6 mag at 5 sigma, against 24.0 mag at 0.5 and 24.7 mag for a point source. To see what each noise source contributes, run `python -m bedcosmo.num_visits.plot_diagnostics sigma-decomposition --galaxy-sigma 0.5 --mag-err-sys 0.005`.
+
+The errors are computed in torch on the experiment's device and are differentiable in the magnitudes and the visits. `./submit.sh nmc --optimize-design` needs the gradient in the visits. Where the cap binds, the gradient is zero.
 
 ### 3. Generative model (`pyro_model`)
 

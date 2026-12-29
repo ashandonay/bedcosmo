@@ -22,6 +22,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `pyro_oed_src.vnmc_eig`, which nothing called. With `contrastive=True` it replaced the draw that generated the data by a
   new one, so its "lower bound" could exceed the EIG by any amount. `nmc.vnmc_eig` replaces it.
 
+## [0.15.2] - 2026-12-28
+
+### Added
+
+- num_visits: `galaxy_sigma` (`--galaxy-sigma`, arcsec) sets the Gaussian width of the galaxies in the noise model. It was
+  fixed at 2.0, which is still the default.
+- num_visits: `mag_err_sys` (`--mag-err-sys`, mag) adds a systematic error in quadrature to every band's magnitude error. It
+  does not shrink with visits, and `mag_err_cap` bounds the total. The default of 0.0 leaves the errors as they were.
+- `plot_diagnostics.py`'s `sigma-decomposition` and `degeneracy` plots take both flags, put them in the file name, and
+  `sigma-decomposition` shows the systematic part.
+
 ## [0.15.1] - 2026-12-28
 
 ### Changed
