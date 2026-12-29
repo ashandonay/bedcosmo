@@ -250,6 +250,8 @@ Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model`
 
 With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE), as training and evaluation do. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
 
+`./submit.sh vnmc` takes the inner draws from a trained `MaskNSF` flow instead (joint spline priors only; see the top-level `README.md`). Use a flow trained with 0.15.0 or later: earlier runs reused one pool of prior rows, and the flow can have memorized it. One such flow (88,000 steps), used at the nominal design with 600 observations and 4096 draws each, gave 13.8 to 18.5 bits with 41% of the observations unresolved. The entropy of the simulated magnitudes gives 16.75.
+
 NMC gives the **joint** EIG over every sampled parameter. For EIG on a subset such as `z` alone, use a focused guide with an ILR prior. This task requires integrating over the SED parameters given `z`.
 
 ## Cosmology Models (`models.yaml`)

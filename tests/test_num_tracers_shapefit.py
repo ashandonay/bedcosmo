@@ -186,6 +186,8 @@ def test_trace_records_truncated_prior_density(exp):
     expected = sum(exp.prior[k].log_prob(tr.nodes[k]["value"]) for k in exp.cosmo_params)
     expected = expected - exp._omega_m_log_acceptance
     assert torch.allclose(recorded, expected, atol=1e-4)
+    theta = torch.stack([tr.nodes[k]["value"] for k in exp.cosmo_params], dim=-1)
+    assert torch.allclose(exp.prior_log_prob(theta), expected, atol=1e-6)
 
 
 def test_central_sample_data_shape(exp):
@@ -490,6 +492,10 @@ def test_equality_cut_restricts_the_same_prior(exp_w_wa, exp_uncut):
                    if k not in ("w0", "wa"))
     expected = expected - np.log(15.5) - exp_w_wa._omega_m_log_acceptance - np.log(accept)
     assert torch.allclose(recorded, expected, atol=1e-4)
+    # The same density at given values, -inf where the cut removed them.
+    assert torch.allclose(exp_w_wa.prior_log_prob(cut), expected, atol=1e-6)
+    scored = torch.isfinite(exp_w_wa.prior_log_prob(full))
+    assert torch.equal(scored, exp_w_wa._in_prior_support(full))
 
 
 def test_shipped_prior_sets_the_equality_cut_for_base_w_wa_only(exp, exp_w_wa, exp_uncut):

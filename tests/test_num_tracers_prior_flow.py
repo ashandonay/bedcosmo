@@ -73,7 +73,7 @@ def test_truncated_density_integrates_to_one(base_experiment):
     om = torch.linspace(0.01, 0.99, 801, dtype=torch.float64)
     hr = torch.linspace(60.0, 140.0, 401, dtype=torch.float64)
     grid = torch.stack(torch.meshgrid(om, hr, indexing="ij"), dim=-1)
-    density = exp.prior_flow_log_prob(grid).exp()
+    density = exp.prior_log_prob(grid).exp()
     mass = torch.trapezoid(torch.trapezoid(density, hr, dim=1), om).item()
     assert mass == pytest.approx(1.0, abs=0.01)
 

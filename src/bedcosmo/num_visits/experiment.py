@@ -30,7 +30,7 @@ from bedcosmo.util import (
     load_prior_flow_from_file,
 )
 from bedcosmo.base import BaseExperiment
-from bedcosmo.custom_dist import EmpiricalPrior
+from bedcosmo.custom_dist import EmpiricalPrior, constrained_prior_log_prob
 from bedcosmo.num_visits.empirical.fit_sed_prior_kde import (
     mode_central_params_from_artifact,
 )
@@ -1437,6 +1437,18 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                 parameters[k] = v
 
         return parameters
+
+    def prior_log_prob(self, samples):
+        if self.cosmo_model == "empirical":
+            if not self.internal_prior_transform:
+                raise NotImplementedError(
+                    "prior_log_prob needs the empirical prior's joint_pattern_flow density: the KDE "
+                    "and ILR-flow densities do not account for the rows their samplers reject")
+            return self.sed_prior.log_prob(samples, param_names=self.cosmo_params, use_flow=True)
+        if self.prior_flow is not None:
+            raise NotImplementedError("prior_log_prob does not support a prior flow on z")
+        values = {name: samples[..., i] for i, name in enumerate(self.cosmo_params)}
+        return constrained_prior_log_prob(self.prior, [], values)
 
     @profile_method
     def _luminosity_distance(self, z, n_int=1025):

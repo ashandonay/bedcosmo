@@ -1,10 +1,12 @@
 """NumTracers builds its input bijectors (1e7 prior draws each) only when transform_input uses them."""
 
+import pytest
 import torch
 
 import bedcosmo.base
 import bedcosmo.num_tracers.experiment
-from bedcosmo.util import init_experiment
+from bedcosmo.nmc import FlowProposal
+from bedcosmo.util import init_experiment, init_nf
 
 
 def _make_exp(**overrides):
@@ -41,3 +43,21 @@ def test_transformed_experiment_round_trips_through_its_bijector():
     z = exp.params_to_unconstrained(theta)
     assert torch.allclose(exp.params_from_unconstrained(z), theta, atol=1e-6)
     assert exp.desi_bijector is not None
+
+    # nmc --proposal-run scores this flow in raw units: its density there integrates to 1 over the
+    # box, and its draws are the ones that density describes.
+    run_args = {"flow_type": "NSF", "n_transforms": 1, "spline_bins": 8}
+    flow = init_nf(run_args, 2, exp.context_dim, "cpu", seed=0).double().eval()
+    proposal = FlowProposal(exp, flow)
+    design, y = exp.nominal_design.double(), exp.central_val.double().reshape(1, -1)
+    box = [exp.prior[name] for name in exp.cosmo_params]
+    low = torch.tensor([float(p.low) for p in box], dtype=torch.float64)
+    width = torch.tensor([float(p.high) for p in box], dtype=torch.float64) - low
+    with torch.no_grad():
+        grid = low + width * torch.rand(200_000, 1, 2, dtype=torch.float64)
+        density = proposal.log_prob(grid, y, design).exp()
+        draws, log_q = proposal.sample(y, design, 50_000)
+    assert float(density.mean() * width.prod()) == pytest.approx(1.0, abs=0.02)
+    assert torch.equal(log_q, proposal.log_prob(draws, y, design))
+    mean = (density[..., None] * grid).mean(0) * width.prod()
+    assert torch.allclose(draws.mean(0), mean, rtol=0.02)

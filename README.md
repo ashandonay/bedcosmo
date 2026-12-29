@@ -64,7 +64,7 @@ Run `./submit.sh` with no arguments for the full list of job types and flags.
 #### What happens at submission
 
 - `submit.sh` reads the `cosmo_model` block of `train_args.yaml` (or `eval_args.yaml` for eval) and turns each key into a `--kebab-case` flag. CLI flags replace the YAML values. The resulting argv is fixed when you submit.
-- For train and nmc jobs, `scripts/create_run.py` runs before submission. It pre-creates the MLflow run, tags it `queued`, and copies the referenced prior/design YAMLs and data files (emulator checkpoints, SED KDE, prior flow) into the run's artifacts. The job attaches to that run with `--attach-run-id`. Edits to those files while the job waits in the queue therefore don't affect it.
+- For train, nmc and vnmc jobs, `scripts/create_run.py` runs before submission (twice for a vnmc job that trains: it has two runs). It pre-creates the MLflow run, tags it `queued`, and copies the referenced prior/design YAMLs and data files (emulator checkpoints, SED KDE, prior flow) into the run's artifacts. The job attaches to that run with `--attach-run-id`. Edits to those files while the job waits in the queue therefore don't affect it.
 - Restart jobs also get their new run pre-created, without a snapshot (the job copies config from the source run). So every job knows its MLflow run at submission, which is where its log goes (see [Job logs](#job-logs)).
 - The snapshot covers config and data only, **not code**. Jobs import `bedcosmo` from disk when the process starts, so editing `src/` while a job is queued or running changes what that job runs.
 
@@ -123,11 +123,11 @@ An `eval` job takes the same flags, with or without the prefix. `--eval-step` is
 
 Auto-eval is disabled by default in `--debug` mode. Use `--auto-eval` to force it on.
 
-For SLURM, the eval job is submitted as a dependent job (`afterany`) and checks if training completed successfully before running. `scripts/slurm/eval.sh` looks for a line ending in `completed.` in the training job's log (in the run's `artifacts/logs/`); if it's missing, the eval records `SKIPPED` in the jobs log and exits. Update `eval.sh` if you change that line in `train.py`.
+For SLURM, the eval job is submitted as a dependent job (`afterany`) and checks if training completed successfully before running. `scripts/slurm/eval.sh` looks for a line ending in `completed.` in the training job's log (in the run's `artifacts/logs/`); if it's missing, the eval records `SKIPPED` in the jobs log and exits. `nmc.sh` makes the same check for the estimate of a [`vnmc`](#variational-nmc) job. Update both if you change that line in `train.py`.
 
 ### Job logs
 
-Each job's full stdout/stderr goes into the run it belongs to: `<run>/artifacts/logs/{jobname}_{slurm_jobid}.log` (local: `{jobname}_{timestamp}.log`), where `jobname` is `train`, `resume`, `restart`, `debug`, `eval`, `grid` or `nmc`. A standalone grid job has no run, so its log goes into `<grid output dir>/logs/`.
+Each job's full stdout/stderr goes into the run it belongs to: `<run>/artifacts/logs/{jobname}_{slurm_jobid}.log` (local: `{jobname}_{timestamp}.log`), where `jobname` is `train`, `resume`, `restart`, `debug`, `eval`, `grid`, `nmc` or `vnmc`. A standalone grid job has no run, so its log goes into `<grid output dir>/logs/`.
 
 `$SCRATCH/bedcosmo/{cosmo_exp}/jobs.log` is an append-only record of every job for that experiment. Each job gets timestamped entries:
 
@@ -144,7 +144,7 @@ Each job's full stdout/stderr goes into the run it belongs to: `<run>/artifacts/
 ```
 
 - `--note "<text>"` adds a reminder to the job's first entry. `cmd` is the `submit.sh` invocation as typed; the fully resolved argv is printed at the top of the job log.
-- End states: `COMPLETED` (exit 0), `FAILED` (non-zero exit), `STOPPED` (SIGTERM/SIGINT: `scancel`, the SLURM time limit, or Ctrl-C locally), `SKIPPED` (auto-eval after a failed training job). A job killed outright (SIGKILL, node failure) never writes an end entry and stays `STARTED`; check `sacct -j <job>`.
+- End states: `COMPLETED` (exit 0), `FAILED` (non-zero exit), `STOPPED` (SIGTERM/SIGINT: `scancel`, the SLURM time limit, or Ctrl-C locally), `SKIPPED` (auto-eval or a `vnmc` estimate after a failed training job). A job killed outright (SIGKILL, node failure) never writes an end entry and stays `STARTED`; check `sacct -j <job>`.
 - `run=` shows the first 8 characters of the MLflow run ID; the `log:` path has the full ID. Debug jobs show as e.g. `train [debug]`.
 - Local jobs have no `QUEUED` entry; their note, cmd and log go on the `STARTED` entry, with `job=local-<pid>` and no `node=`.
 
@@ -386,7 +386,7 @@ Use `--restart-checkpoint` to specify an exact checkpoint file:
 ./submit.sh restart num_tracers <run_id> --restart-checkpoint /path/to/checkpoint.pt
 ```
 
-## Nested Monte Carlo EIG (no flow)
+## Nested Monte Carlo EIG
 
 For a Gaussian likelihood, `bedcosmo.nmc` computes each design's EIG directly by nested Monte Carlo, with no flow to train. It is an alternative to a train + eval pair: it reads the same `train_args.yaml` block, takes the same overrides, pre-creates and snapshots its MLflow run the same way, and writes an `eig_data_*.json` (in bits, under `step_0`) that the comparison plots read like a flow eval's.
 
@@ -422,7 +422,7 @@ The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`,
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--n-outer` | Simulated observations per design | 2000 |
-| `--n-inner` | Inner prior draws for `p(y \| d)` | 1000000 |
+| `--n-inner` | Prior draws for `p(y \| d)` | 1000000 |
 | `--chunk-size` | Inner draws per prior call and likelihood evaluation; the last chunk takes the remainder of `--n-inner` | 10000 |
 | `--exclude-nominal` | Leave the nominal design out of the pool, as in eval | off |
 | `--device` | Torch device. With `cuda` the job stops if torch sees no GPU instead of silently running on CPU; pass `cpu` to run there | `cuda` |
@@ -433,6 +433,41 @@ The experiment supplies `likelihood(parameters, designs) -> (mean, covariance)`,
 | `--optimize-steps` | Maximum ascent steps per start | 200; 100 with `fixed` |
 | `--optimize-n-outer` | Outer draws per climb step | 2000; `--n-outer` with `fixed` |
 | `--optimize-lr` | Initial per-coordinate step, in design units, for `stochastic` | 0.02 |
+
+### Variational NMC
+
+When the posterior is a tiny part of the prior, almost no prior draw explains a simulated observation and the bracket stays open at any affordable `--n-inner`. `./submit.sh vnmc` draws the inner samples from a trained flow q(θ | y, d) instead and weights each by p(θ)/q(θ | y, d), which leaves `p(y | d)` unchanged (variational nested Monte Carlo, [Foster et al. 2019](https://arxiv.org/abs/1903.05480)):
+
+```bash
+# Train a flow, then estimate the EIG with it
+./submit.sh vnmc num_visits empirical --time 06:00 --eval-time 01:30
+
+# Take the flow of a finished training run instead, here with more draws at the nominal design alone
+./submit.sh vnmc num_visits empirical --proposal-run <run_id> --n-inner 4096 \
+    --design-args-path design_args_nominal.yaml
+```
+
+The first form is a `train` job followed by an `nmc` job, each with its own MLflow run. The estimate's run records the training run as `proposal_run`. Both runs are created at submission from the same arguments, so they share the likelihood, prior and designs. `vnmc` takes `train`'s flags and these:
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--proposal-run` | Training run whose flow to use; no training | off |
+| `--proposal-step` | Checkpoint of the flow: a step (the nearest saved one is used) or `last` | `last` |
+| `--n-outer`, `--n-inner`, `--chunk-size`, `--exclude-nominal` | As for `nmc`; `--n-inner` counts flow draws | 2000, 256, 10000, off |
+| `--eval-time` | SLURM time limit of the estimate; `--time` is the training's (with `--proposal-run`, `--time` is the estimate's) | 00:30 |
+
+If the training fails, the estimate is skipped. The training run is an ordinary one without auto-eval: `eval` can score it, and another `vnmc --proposal-run` can redo the estimate with more draws or another checkpoint. `--budget` and `--optimize-design` are for `nmc` only.
+
+The outputs are those of an `nmc` run, with `eig_method: vnmc`. The likelihood, prior and designs are the estimate's own and the flow only proposes, so the two bounds hold however well it was trained. That is what this adds to the flow's own EIG, a lower bound whose gap is unknown. The lower bound also averages in the draw that generated `y`, weighted the same way ([Foster et al. 2020](https://arxiv.org/abs/1911.00294)), so posterior mass the flow misses opens the bracket rather than going unnoticed.
+
+- **What differs from the paper.** The estimator is the paper's. Its flow is not trained the paper's way, by minimizing the upper bound itself, but with `train`'s usual loss: the mean of -log q(θ₀ | y, d) over simulated pairs. That loss penalizes a flow that misses part of the posterior, the failure that hurts a proposal most. The choice affects how tight the bounds are, not whether they hold.
+- **Reading it.** `eig_data`'s `proposal` block and the log give the median number of effective draws and `frac_unresolved`, the fraction of (observation, design) pairs with fewer than 10. Those pairs rest on a few draws. If many are unresolved, train the flow longer before raising `--n-inner`.
+- **The flow must not have seen the estimate's draws.** The bounds need a flow that does not depend on θ₀, so the estimate draws every θ₀ fresh, from another seed than training's. Scoring on the prior rows a flow was trained on breaks the lower bound.
+- **What must match.** The flow has to infer the same parameters, in the same order and units, from the same data vector; the job stops otherwise. Flows for a subset of the parameters (`target_params`) are refused.
+- **The prior's density** is needed at every flow draw (`BaseExperiment.prior_log_prob`). It covers the explicit priors with their constraints, num_tracers' unconditional `PriorFlow`, and num_visits' joint spline prior. It raises for a trained checkpoint used as the prior and for num_visits' KDE and ILR-flow densities. That happens when the estimate starts, after the training.
+- **Cost.** Inner draws depend on `y`, so unlike prior draws they are not shared: designs × `--n-outer` × `--n-inner` flow draws. One RTX 3090 makes about 7,500 a second with num_tracers' default NAF and 18,000 with num_visits' MaskNSF, so a design takes about a minute or half a minute at the default sizes. Set `--eval-time` for the size of the pool.
+
+On a BAO `base` flow trained at one design, 64 draws per observation put both bounds within 0.002 bits of the exact EIG there (7.14 bits, from quadrature on the same 8000 observations). At the nominal design, which that flow never saw, the same 64 draws gave −0.30 and +0.15 bits: still a bracket, and visibly open.
 
 ### Optimizing the design
 
@@ -457,7 +492,7 @@ With `--budget` as well, the pilot chooses n_outer and n_inner first, and the po
 
 A design directory's `provenance.json` records the bounds its pool was drawn from, and `--optimize-design` refuses design_args bounds that differ from them, because the gain would then compare regions as well as designs. Override `--design-lower`, `--design-upper` or `--design-sum-lower`/`--design-sum-upper` to match the pool. For num_tracers emulators, gradients need tracer-forecast-emulator 0.3.3 or later; earlier versions decode the network output in place and autograd fails.
 
-Every experiment implements `likelihood`, the single definition of its Gaussian model that `pyro_model` samples from and the grid calculation evaluates. NMC needs the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow.
+Every experiment implements `likelihood`, the single definition of its Gaussian model that `pyro_model` samples from and the grid calculation evaluates. `nmc` and `vnmc` need the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow's own EIG.
 
 ## Grid EIG Calculation
 

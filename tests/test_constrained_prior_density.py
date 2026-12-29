@@ -74,3 +74,32 @@ def test_constrained_pair_records_uniform_region_density(cosmo_exp, cosmo_model,
     recorded = tr.nodes[pair[0]]["log_prob"] + tr.nodes[pair[1]]["log_prob"]
     area = _mc_area(exp, *pair, exp.param_constraints[constraint]["bounds"])
     assert torch.allclose(recorded, torch.full_like(recorded, -math.log(area)), atol=2e-3)
+
+
+@pytest.mark.parametrize("cosmo_exp", ["num_tracers", "variable_redshift"])
+@pytest.mark.parametrize("cosmo_model", ["base", "base_omegak_w_wa"])
+def test_prior_log_prob_is_the_density_sampled_from(cosmo_exp, cosmo_model):
+    """At prior draws it is the trace's density, constraints included, and -inf outside them."""
+    exp = init_experiment(
+        cosmo_exp=cosmo_exp,
+        prior_args_path="prior_args_hrdrag.yaml",
+        cosmo_model=cosmo_model,
+        device="cpu",
+        mode="eval",
+        **_EXPERIMENT_ARGS[cosmo_exp],
+    )
+    tr = _trace(exp)
+    names = exp.cosmo_params
+    theta = torch.stack([tr.nodes[name]["value"] for name in names], dim=-1)
+    recorded = sum(tr.nodes[name]["log_prob"] for name in names)
+    log_prob = exp.prior_log_prob(theta[:, None])
+    assert log_prob.shape == (N, 1)
+    assert torch.allclose(log_prob[:, 0], recorded.to(log_prob.dtype), atol=1e-5)
+
+    outside = theta[:1].repeat(2, 1)
+    outside[0, names.index("Om")] = 5.0  # out of its box
+    if cosmo_model == "base_omegak_w_wa":  # each in its box, but w0 + wa > 0
+        outside[1, names.index("w0")], outside[1, names.index("wa")] = -0.5, 1.0
+    else:
+        outside = outside[:1]
+    assert torch.isneginf(exp.prior_log_prob(outside)).all()

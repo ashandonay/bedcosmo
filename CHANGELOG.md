@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.16.0] - 2026-12-28
+
+### Added
+
+- `./submit.sh vnmc`: variational nested Monte Carlo. It trains a flow like `train`, then estimates the EIG like `nmc` with
+  the inner draws taken from that flow and weighted by prior over flow density. Posteriors far narrower than the prior then
+  need hundreds of draws and not millions, and both bounds hold however well the flow was trained. `--proposal-run RUN_ID`
+  uses a finished training run's flow and skips the training, `--proposal-step` picks the checkpoint, and `eig_data`'s
+  `proposal` block records the flow, the effective number of draws and the unresolved fraction.
+- `BaseExperiment.prior_log_prob`: the prior's normalized log-density at any parameter values, for all three experiments.
+
+### Removed
+
+- `pyro_oed_src.vnmc_eig`, which nothing called. With `contrastive=True` it replaced the draw that generated the data by a
+  new one, so its "lower bound" could exceed the EIG by any amount. `nmc.vnmc_eig` replaces it.
+
 ## [0.15.2] - 2026-12-28
 
 ### Added

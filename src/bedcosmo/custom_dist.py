@@ -235,6 +235,27 @@ class ConstrainedUniform2D(TorchDistribution):
         logp[valid] = - math.log(total_area)
         return logp
 
+def constrained_prior_log_prob(prior, sum_constraints, values):
+    """Joint log-density (nats) of independent priors with some pairs drawn by ConstrainedUniform2D.
+
+    Args:
+        prior: {name: distribution}.
+        sum_constraints: [{"affected_parameters": [a, b], "bounds": {"lower": , "upper": }}].
+        values: {name: tensor} of one shape, which the result has too; -inf outside the support.
+    """
+    log_prob, independent = 0.0, dict(prior)
+    for constraint in sum_constraints:
+        pair = {name: independent.pop(name) for name in constraint["affected_parameters"]}
+        region = ConstrainedUniform2D(pair, **constraint["bounds"])
+        log_prob = log_prob + region.log_prob(torch.stack([values[n] for n in pair], dim=-1))
+    for name, distribution in independent.items():
+        # Pyro raises on a value outside the support, so score the mean there and discard it.
+        inside = distribution.support.check(values[name])
+        safe = torch.where(inside, values[name], distribution.mean)
+        log_prob = log_prob + torch.where(inside, distribution.log_prob(safe), -math.inf)
+    return log_prob
+
+
 class EmpiricalPrior:
     """Marker for KDE/empirical priors; supplies bijector bracket bounds only."""
 

@@ -24,6 +24,14 @@ JOB_LOG="${BED_JOB_LOG_DIR}/${SLURM_JOB_NAME}_${SLURM_JOB_ID}.log"
 exec > >(tee -a "$JOB_LOG") 2>&1
 jobs_log_track "$SLURM_JOB_ID"
 
+# vnmc runs afterany the job that trains its flow (BED_TRAIN_LOG, set by submit.sh); only go on if
+# that completed.
+if [ -n "${BED_TRAIN_LOG:-}" ] && ! grep -q "completed\.$" "$BED_TRAIN_LOG"; then
+    echo "The training did not complete ($BED_TRAIN_LOG). Skipping the estimate."
+    JOB_SKIPPED="the flow's training did not complete"
+    exit 0
+fi
+
 echo "=========================================="
 echo "SLURM Job Started"
 echo "=========================================="

@@ -145,6 +145,16 @@ class BaseExperiment(ABC):
         """
         raise NotImplementedError
 
+    def prior_log_prob(self, samples):
+        """Log-density (nats) of the prior that ``sample_parameters`` draws from.
+
+        ``bedcosmo.nmc`` weights a flow's draws by it, so unlike the densities recorded in the
+        Pyro trace it must hold at any parameter values: ``samples`` is (..., n_params) in
+        ``cosmo_params`` order and raw (pre-multiplier) units, the result (...), normalized, and
+        -inf outside the prior's support.
+        """
+        raise NotImplementedError(f"prior_log_prob not implemented for {self._name}")
+
     def exact_prior_marginals(self, use_prior_flow=True):
         """Names whose ``sample_parameters`` marginal is exactly ``self.prior[name]``.
 
