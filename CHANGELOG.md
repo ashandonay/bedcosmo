@@ -17,6 +17,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - `plot_diagnostics.py`'s `sigma-decomposition` and `degeneracy` plots take both flags, put them in the file name, and
   `sigma-decomposition` shows the systematic part.
 
+## [0.15.1] - 2026-12-28
+
+### Changed
+
+- The full-range posterior plot is readable with many parameters. Past 5 parameters the figure grows instead of its panels
+  shrinking, and text is sized to fit its panel. The counts of samples outside the prior and the window sit above the
+  histograms on short lines, the count axes read "counts per <bin width>", and the legend lists prior bounds only when
+  there are any.
+
+### Fixed
+
+- `eval` draws the full-range posterior plot for num_visits runs on the released priors. It used to fail with
+  `KeyError: 'parameters'`, because those priors' `prior_args.yaml` has no `parameters` block.
+
 ## [0.15.0] - 2026-12-27
 
 ### Changed

@@ -407,7 +407,7 @@ class TestRunPlotter:
         np.testing.assert_allclose(steps, np.round(steps), atol=1e-6)
         n_om_out = int(((theta[0, 0, :, 0] < om_lo) | (theta[0, 0, :, 0] > om_hi)).sum())
         notes = [t.get_text() for t in axes[0, 0].texts]
-        assert f"nominal: 3 outside prior, {n_om_out} outside window" in notes
+        assert notes[:2] == ["outside prior / window", f"nominal: 3 / {n_om_out}"]
 
         # 2D: every sample in one style (in and out of the window), contours on top.
         ax2d = axes[1, 0]
@@ -438,10 +438,80 @@ class TestRunPlotter:
         assert pos[(1, 1)].x0 > pos[(1, 0)].x1
         assert pos[(1, 0)].y1 < pos[(0, 0)].y0
         assert axes[0, 0].get_xlabel() == "" and axes[1, 0].get_xlabel() == "$\\Omega_m$"
-        assert axes[1, 1].get_ylabel() == f"counts per bin (width {(h_hi - h_lo) / 100:.2g})"
+        assert axes[1, 1].get_ylabel() == f"counts per {(h_hi - h_lo) / 100:.2g}"
         assert axes[1, 1].yaxis.get_label_position() == "right"
         assert axes[1, 0].get_ylabel() == "hrdrag"
         assert len(list(tmp_path.glob("posterior_full_range_step100_*.png"))) == 1
+        plt.close(fig)
+
+    def test_plot_posterior_full_range_without_prior_parameters(self, run_plotter, tmp_path):
+        """The released num_visits priors have no ``parameters`` block: axes take the
+        parameter names and no prior bounds are drawn."""
+        from bedcosmo.artifacts import make_posterior_samples_path, save_posterior_samples
+
+        artifacts = tmp_path / "artifacts"
+        artifacts.mkdir()
+        (artifacts / "prior_args.yaml").write_text(
+            "prior_dir: /priors/desi8\ndensity_type: joint_pattern_flow\n"
+        )
+        rng = np.random.default_rng(3)
+        save_posterior_samples(
+            make_posterior_samples_path(str(artifacts), step=5),
+            theta=rng.normal([0.1, 0.7], [0.01, 0.05], size=(1, 1, 5000, 2)),
+            y=np.zeros((1, 1, 6)), design=np.zeros((1, 6)),
+            series_names=["nominal"], param_names=["a1", "z"],
+            meta={"step": 5, "param_space": "physical", "generated_by": "Evaluator.run"},
+        )
+        with patch.object(run_plotter, "_get_artifacts_dir", return_value=str(artifacts)):
+            fig = run_plotter.plot_posterior_full_range(display="nominal", save_dir=str(tmp_path))
+        axes = np.array(fig.axes).reshape(2, 2)
+        assert [ax.get_xlabel() for ax in axes[1]] == ["a1", "z"]
+        assert axes[0, 0].texts[0].get_text() == "outside window"
+        assert "prior bounds" not in [t.get_text() for t in fig.legends[0].get_texts()]
+        plt.close(fig)
+
+    def test_plot_posterior_full_range_text_fits_many_parameters(self, run_plotter, tmp_path):
+        """Past 5 parameters the notes stay inside their panel, clear of the histogram,
+        and no labels run into each other."""
+        from bedcosmo.artifacts import make_posterior_samples_path, save_posterior_samples
+
+        artifacts = tmp_path / "artifacts"
+        artifacts.mkdir()
+        names = ["a1", "a2", "a3", "a4", "log_c_scale", "z"]
+        (artifacts / "prior_args.yaml").write_text(
+            "parameters:\n  a1:\n    distribution: {type: uniform, lower: -5000, upper: 5000}\n"
+        )
+        rng = np.random.default_rng(4)
+        theta = rng.normal(0.0, 1000.0, size=(2, 1, 2000, len(names)))
+        theta[..., 0, :] = 3e4  # outliers stretch every axis past its window
+        save_posterior_samples(
+            make_posterior_samples_path(str(artifacts), step=5),
+            theta=theta, y=np.zeros((2, 1, 6)), design=np.zeros((2, 6)),
+            series_names=["nominal", "optimal"], param_names=names,
+            meta={"step": 5, "param_space": "physical", "generated_by": "Evaluator.run"},
+        )
+        with patch.object(run_plotter, "_get_artifacts_dir", return_value=str(artifacts)):
+            fig = run_plotter.plot_posterior_full_range(save_dir=str(tmp_path), dpi=50)
+        fig.canvas.draw()
+        n = len(names)
+        axes = np.array(fig.axes).reshape(n, n)
+        for ax in axes.diagonal():
+            panel = ax.get_window_extent()
+            notes = [t.get_window_extent() for t in ax.texts]
+            assert len(notes) == 3
+            for box in notes:
+                assert panel.x0 <= box.x0 and box.x1 <= panel.x1 and box.y1 <= panel.y1
+            peak = max(p.get_path().vertices[:, 1].max() for p in ax.patches)
+            assert ax.transData.transform((0, peak))[1] < min(box.y0 for box in notes)
+            assert ax.yaxis.label.get_window_extent().height <= panel.height
+
+        def assert_in_a_row(texts):
+            boxes = [t.get_window_extent() for t in texts if t.get_text()]
+            assert all(a.x1 < b.x0 for a, b in zip(boxes, boxes[1:]))
+
+        assert_in_a_row([ax.xaxis.label for ax in axes[-1]])
+        for ax in axes[-1]:
+            assert_in_a_row(ax.get_xticklabels())
         plt.close(fig)
 
     def test_plot_posterior_full_range_max_scatter(self, run_plotter, tmp_path):
@@ -965,7 +1035,7 @@ def test_window_log_scale_linear_inside_log_outside():
 def test_window_log_ticks_spread_on_scaled_axis():
     from bedcosmo.plotting import _window_log_scale, _window_log_ticks
 
-    ticks = _window_log_ticks(9000.0, 11000.0, -1.2e5, 2e4)
+    ticks = _window_log_ticks(9000.0, 11000.0, -1.2e5, 2e4, min_gap=0.12)
     forward, _ = _window_log_scale(9000.0, 11000.0)
     assert any(9000 <= t <= 11000 for t in ticks)  # ticks inside the window
     assert min(ticks) <= -5e4 and max(ticks) >= 1.5e4  # and out in the log tails
