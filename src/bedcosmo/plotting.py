@@ -110,16 +110,16 @@ def _window_log_scale(lo, hi):
     return forward, inverse
 
 
-def _window_log_ticks(lo, hi, vmin, vmax):
+def _window_log_ticks(lo, hi, vmin, vmax, min_gap):
     """Ticks for ``_window_log_scale(lo, hi)`` within ``[vmin, vmax]``.
 
     Round values inside the window, then about one per decade outside (1
-    significant figure), dropping any closer than 12% of the axis to a kept
-    tick so labels never overlap.
+    significant figure), dropping any closer than ``min_gap`` (fraction of the
+    axis) to a kept tick so labels never overlap.
     """
     forward, _ = _window_log_scale(lo, hi)
     centre, half = (lo + hi) / 2, (hi - lo) / 2
-    min_gap = 0.12 * (forward(vmax) - forward(vmin))
+    min_gap = min_gap * (forward(vmax) - forward(vmin))
     candidates = [t for t in MaxNLocator(nbins=3).tick_values(lo, hi) if lo <= t <= hi]
     for k in range(1, 12):
         candidates += [float(f"{centre + sign * half * 10**k:.1g}") for sign in (-1, 1)]
@@ -2343,7 +2343,8 @@ class RunPlotter(BasePlotter):
         and the axis label says so. Window edges are dashed. Every axis is linear inside the
         window and logarithmic beyond it (``_window_log_scale``), so the contour stays
         readable while far outliers stay on-axis; axes span the samples and
-        prior bounds further out are clipped. Reads the newest default-eval NPZ
+        prior bounds further out are clipped. Beyond 5 parameters the figure grows
+        so that panels and their text keep their size. Reads the newest default-eval NPZ
         under the run's artifacts (or ``posterior_samples_path``) and needs no
         experiment/flow; labels and prior bounds come from the run's
         ``prior_args.yaml`` artifact. Dotted lines mark uniform prior bounds
@@ -2422,14 +2423,25 @@ class RunPlotter(BasePlotter):
             forward, inverse = scales[p]
             lo, hi = forward([theta[..., c].min(), theta[..., c].max()])
             lims[p] = tuple(inverse([lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo)]))
-        ticks = {p: _window_log_ticks(*window[p], *lims[p]) for p in names}
 
         # Same panel spacing as plot_posterior, with tick labels only on the
-        # outer edges and matching font sizes.
-        width = 10
-        axis_fs, title_fs, legend_fs = triangle_font_sizes(width, n)
-        fig, axes = plt.subplots(n, n, figsize=(width, width), squeeze=False,
+        # outer edges. Past 5 parameters the figure grows instead of the panels
+        # shrinking, so the parameter names keep their 5-parameter size.
+        fig_width = 10 * max(1, n / 5)
+        _, title_fs, legend_fs = triangle_font_sizes(fig_width, n)
+        axis_fs, _, _ = triangle_font_sizes(10, min(n, 5))
+        fig, axes = plt.subplots(n, n, figsize=(fig_width, fig_width), squeeze=False,
                                  gridspec_kw=dict(wspace=0.12, hspace=0.12))
+        # Margins match plot_posterior; extra right margin for the 1D counts.
+        fig.subplots_adjust(left=0.09, right=0.91, bottom=0.06, top=0.95)
+        # Text inside and around a panel is sized for its longest line, the note
+        # header (22 characters, each about 0.6 em wide), to fit the panel.
+        panel_width = fig_width * axes[0, 0].get_position().width  # inches
+        panel_fs = min(axis_fs, 72 * panel_width / (0.6 * 22))
+        line = 1.3 * panel_fs / (72 * panel_width)  # note line height, fraction of the panel
+        # Room for a 5-character label between ticks.
+        min_gap = 5 * 0.6 * panel_fs / (72 * panel_width)
+        ticks = {p: _window_log_ticks(*window[p], *lims[p], min_gap) for p in names}
         for i in range(n):
             for j in range(n):
                 ax = axes[i, j]
@@ -2452,30 +2464,39 @@ class RunPlotter(BasePlotter):
                         edges = wl + width * np.arange(k0, k1 + 1)
                     # Guard the ends against float round-off dropping the min/max samples.
                     edges[0], edges[-1] = min(edges[0], x_min), max(edges[-1], x_max)
+                    # Notes: a header, then one line per series with its counts.
+                    if p in prior_bounds:
+                        header, limits = "outside prior / window", [prior_bounds[p], window[p]]
+                    else:
+                        header, limits = "outside window", [window[p]]
+                    notes = [(header, "0.3")]
+                    peak = 0
                     for k, name in enumerate(display):
                         x = theta[k, :, i]
-                        ax.hist(x, bins=edges, histtype="step", color=colors[k], lw=1.3, label=name)
-                        notes = []
-                        if p in prior_bounds:
-                            pl, ph = prior_bounds[p]
-                            notes.append(f"{int(((x < pl) | (x > ph)).sum())} outside prior")
-                        notes.append(f"{int(((x < wl) | (x > wh)).sum())} outside window")
-                        ax.text(0.02, 0.97 - 0.07 * k, f"{name}: " + ", ".join(notes),
-                                color=colors[k], transform=ax.transAxes, va="top",
-                                fontsize=0.8 * axis_fs)
+                        counts, _, _ = ax.hist(x, bins=edges, histtype="step", color=colors[k],
+                                               lw=1.3, label=name)
+                        peak = max(peak, counts.max())
+                        n_out = [str(((x < lo) | (x > hi)).sum()) for lo, hi in limits]
+                        notes.append((f"{name}: " + " / ".join(n_out), colors[k]))
+                    for row, (note, color) in enumerate(notes):
+                        ax.text(0.02, 0.98 - row * line, note, color=color, va="top",
+                                transform=ax.transAxes, fontsize=panel_fs)
+                    # The histograms and the lines at the bounds end below the notes.
+                    data_top = 1 - line * (len(notes) + 0.5)
+                    ax.set_yscale("log")
+                    ax.set_ylim(0.5, 0.5 * (2 * peak) ** (1 / data_top))
                     if p in prior_bounds:
                         for v in prior_bounds[p]:
-                            ax.axvline(v, color="k", ls=":", lw=0.8)
+                            ax.axvline(v, ymax=data_top, color="k", ls=":", lw=0.8)
                     for v in window[p]:
-                        ax.axvline(v, color="0.4", ls="--", lw=0.8)
+                        ax.axvline(v, ymax=data_top, color="0.4", ls="--", lw=0.8)
                     # Counts on the right: the panel to the right is empty.
-                    ax.set_yscale("log")
                     ax.yaxis.tick_right()
                     ax.yaxis.set_label_position("right")
                     ax.set_ylabel(
-                        f"counts per bin (width {width:.2g}"
-                        + (f", capped at {max_bins} bins)" if capped else ")"),
-                        fontsize=axis_fs,
+                        f"counts per {width:.2g}"
+                        + (f"\n(capped at {max_bins} bins)" if capped else ""),
+                        fontsize=panel_fs,
                     )
                     ax.set_xscale("function", functions=scales[p])
                     ax.set_xlim(lims[p])
@@ -2536,22 +2557,23 @@ class RunPlotter(BasePlotter):
                     ax.tick_params(top=True, right=True, labelleft=j == 0)
                     if j == 0:
                         ax.set_ylabel(labels[py], fontsize=axis_fs)
-                ax.tick_params(which="both", direction="in", labelsize=axis_fs,
+                ax.tick_params(which="both", direction="in", labelsize=panel_fs,
                                labelbottom=i == n - 1)
                 if i == n - 1:
                     ax.set_xlabel(labels[names[j]], fontsize=axis_fs)
 
         handles, legend_labels = axes[0, 0].get_legend_handles_labels()
         handles += [Line2D([0], [0], ls="", marker="o", ms=3, color="0.4", alpha=0.5),
-                    Line2D([0], [0], ls="--", lw=0.8, color="0.4"),
-                    Line2D([0], [0], ls=":", lw=0.8, color="k")]
+                    Line2D([0], [0], ls="--", lw=0.8, color="0.4")]
         sample_note = (
             f"{_fmt_sample_count(n_samples)}/series" if n_shown == n_samples
             else f"{_fmt_sample_count(n_shown)} of {_fmt_sample_count(n_samples)} shown/series"
         )
         legend_labels += [f"samples ({sample_note})",
-                          "plot window (GetDist); axes log beyond it",
-                          "prior bounds"]
+                          "plot window (GetDist); axes log beyond it"]
+        if prior_bounds:
+            handles.append(Line2D([0], [0], ls=":", lw=0.8, color="k"))
+            legend_labels.append("prior bounds")
         fig.legend(handles, legend_labels, loc="upper right", bbox_to_anchor=(0.99, 0.96),
                    fontsize=legend_fs)
 
@@ -2559,8 +2581,6 @@ class RunPlotter(BasePlotter):
         level_label = ", ".join(f"{level:.0%}" for level in levels)
         fig.suptitle(f"Posterior Evaluation (full sample range; {level_label}) - "
                      f"Run: {self.run_id[:8]}, step {step}", fontsize=title_fs, weight="bold")
-        # Margins match plot_posterior; extra right margin for the 1D counts.
-        fig.subplots_adjust(left=0.09, right=0.91, bottom=0.06, top=0.95)
         if filename is None:
             filename = f"posterior_full_range_step{step}"
         self.save_figure(
