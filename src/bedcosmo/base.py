@@ -1174,6 +1174,10 @@ class BaseExperiment(ABC):
         ``parameters`` holds ``sample_parameters``-shaped tensors (batch + (1,)) that broadcast
         against ``designs`` (batch + (n_design_dims,)). Each output keeps only the batch axes it
         depends on. Subclasses with a Gaussian likelihood override this.
+
+        When the noise depends on an unknown that is not a parameter, the likelihood averages over
+        it: ``(mean, covariance, log_weights)`` is a mixture of K Gaussians with one mean, their
+        covariances stacked on a leading axis and ``log_weights`` (K,) normalized.
         """
         raise NotImplementedError(f"likelihood not implemented for {self._name}")
 

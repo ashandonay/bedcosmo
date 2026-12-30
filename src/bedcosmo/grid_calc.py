@@ -486,8 +486,11 @@ class GridCalculation:
                 min_visits, device=exp_device, dtype=torch.float64
             ).expand(features_tensor.shape)
             if self.experiment.name == "num_visits":
+                # The largest galaxies have the largest errors (galaxy_sigma: desi).
                 feature_errors = (
-                    self.experiment._magnitude_errors(features_tensor, min_visits_tensor)
+                    self.experiment._magnitude_errors(
+                        features_tensor, min_visits_tensor, size_group=-1
+                    )
                     .detach()
                     .cpu()
                     .numpy()

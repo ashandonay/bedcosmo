@@ -18,10 +18,14 @@ import torch
 
 sys.path.insert(0, "src")
 from bedcosmo.num_visits import NumVisits
-from bedcosmo.num_visits.experiment import desi_galaxy_sigma, s0, sbar
+from bedcosmo.num_visits.experiment import s0, sbar
 from bedcosmo.util import parse_galaxy_sigma
 
 PLOTS_DIR = Path(__file__).resolve().parent / "plots"
+
+# With galaxy_sigma "desi" the plots show galaxies of typical size: the middle fifth of the size
+# prior at each galaxy's r magnitude (index in DESI_SIZE_FRACTIONS).
+TYPICAL_SIZE_GROUP = 2
 
 
 def _save(fig, fname):
@@ -141,8 +145,9 @@ def decompose_errors(exp, z_grid):
 
     fluxes = 10.0 ** (-0.4 * (mags - s0_arr)) * nvisits_np * exp.visit_time
     if exp.galaxy_sigma == "desi":  # one stamp per galaxy, the same in every band
-        r_mags = mags[:, exp.filters_list.index("r")]
-        stamps = exp._render_stamps(desi_galaxy_sigma(r_mags))[:, np.newaxis]
+        r_mags = torch.tensor(mags[:, exp.filters_list.index("r")], device=exp.device)
+        sizes = exp._galaxy_sizes(r_mags, TYPICAL_SIZE_GROUP).cpu().numpy()
+        stamps = exp._render_stamps(sizes)[:, np.newaxis]
     else:
         stamps = exp._base_img
     pixels = fluxes[..., np.newaxis, np.newaxis] * stamps
@@ -251,7 +256,8 @@ def plot_sigma_decomposition(temperature, filters_list, galaxy_sigma, mag_err_sy
     size = galaxy_sigma if galaxy_sigma == "desi" else f"{galaxy_sigma:g}"
     fig.suptitle(
         f"Magnitude Error Decomposition: T = {temperature:.0f} K, nominal visits, "
-        f"galaxy sigma [arcsec]: {size}, systematic [mag]: {mag_err_sys:g}",
+        f"galaxy sigma [arcsec]: {size}{' (typical size)' if size == 'desi' else ''}, "
+        f"systematic [mag]: {mag_err_sys:g}",
         fontsize=14, y=1.01,
     )
     fig.tight_layout()
@@ -275,6 +281,7 @@ def compute_likelihood_components(exp, z_grid, m_obs, nvisits):
     sigmas = exp._magnitude_errors(
         torch.tensor(m_model, device=exp.device, dtype=torch.float64),
         nvisits_exp,
+        TYPICAL_SIZE_GROUP,
     ).detach().cpu().numpy()
 
     raw_residual_sq = np.sum((m_obs - m_model) ** 2, axis=-1)
@@ -447,7 +454,7 @@ def _parse_cap(s):
 
 def _add_noise_args(p):
     p.add_argument("--galaxy-sigma", type=parse_galaxy_sigma, default=2.0,
-                   help="Gaussian width of the galaxy (arcsec), or 'desi' to set it from r")
+                   help="Gaussian width of the galaxy (arcsec), or 'desi' for the typical size at each r")
     p.add_argument("--mag-err-sys", type=float, default=0.0,
                    help="Systematic magnitude error, added in quadrature (mag)")
 

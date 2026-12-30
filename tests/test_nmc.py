@@ -8,6 +8,9 @@ sum by water-filling.
 
 Variational NMC (``vnmc_eig``) uses the first model, whose posterior is Gaussian too, so the proposal
 can be the exact posterior or a known distortion of it.
+
+An unknown noise level makes the likelihood a mixture: theta ~ N(0, 1), y = d theta + s_k eps with s_k
+drawn with weights w_k, so the EIG is the difference of two one-dimensional mixture entropies.
 """
 
 import json
@@ -60,6 +63,34 @@ def _theta_cov_likelihood(parameters, designs):
     return mean, S**2 * torch.eye(3, dtype=torch.float64).expand(mean.shape + (3,))
 
 
+# Three noise levels and their weights, for a likelihood averaged over an unknown noise level.
+NOISE = torch.tensor([0.1, 0.5, 2.0], dtype=torch.float64)
+NOISE_WEIGHTS = torch.tensor([0.5, 0.3, 0.2], dtype=torch.float64)
+
+
+def _mixture_likelihood(parameters, designs):
+    mean = designs * parameters["a"]
+    var = (NOISE**2).reshape(3, *[1] * (designs.dim() + 1))
+    return mean, var.expand(3, *designs.shape, 1), NOISE_WEIGHTS.log()
+
+
+def _theta_cov_mixture_likelihood(parameters, designs):
+    """The same mixture, broadcast over theta."""
+    mean, cov, log_weights = _mixture_likelihood(parameters, designs)
+    return mean, cov.expand(3, *mean.shape, 1), log_weights
+
+
+def _exact_mixture_eig():
+    y = torch.linspace(-20.0, 20.0, 400_001, dtype=torch.float64)
+
+    def entropy(var):
+        density = torch.exp(-0.5 * y[:, None] ** 2 / var) / torch.sqrt(2 * math.pi * var)
+        density = density @ NOISE_WEIGHTS
+        return -torch.trapezoid(torch.xlogy(density, density), y)
+
+    return torch.stack([entropy(d**2 + NOISE**2) - entropy(NOISE**2) for d in DESIGNS[:, 0]])
+
+
 def _exact_eig():
     out = []
     for d in DESIGNS[:, 0]:
@@ -90,6 +121,30 @@ def test_theta_dependent_covariance_path_matches_the_factored_path():
     for a, b in zip(fixed[:2], per_pair[:2]):
         torch.testing.assert_close(a, b, rtol=0, atol=1e-8)
     torch.testing.assert_close(fixed[2], per_pair[2], rtol=1e-6, atol=1e-8)
+
+
+@pytest.mark.parametrize("likelihood", [_mixture_likelihood, _theta_cov_mixture_likelihood])
+def test_unknown_noise_level_is_averaged_out(likelihood):
+    torch.manual_seed(0)
+    lower, upper, _ = nmc_eig(likelihood, _sample_prior, DESIGNS, 2000, 8000, 2000)
+    se = lower.std(0) / math.sqrt(len(lower))
+    assert ((upper - lower).mean(0) < 0.01).all()
+    for bound in (lower, upper):
+        assert ((bound.mean(0) - _exact_mixture_eig()).abs() < 4 * se + 0.01).all()
+
+
+def test_mixture_bound_gradient_in_the_design_matches_finite_differences():
+    torch.manual_seed(0)
+    outer, inner = _sample_prior(200), [_sample_prior(300) for _ in range(2)]
+
+    def bound(designs):
+        return _nmc_bounds(_theta_cov_mixture_likelihood, outer, inner, 3, designs)[0].mean(0)
+
+    designs = DESIGNS.clone().requires_grad_(True)
+    (grad,) = torch.autograd.grad(bound(designs).sum(), designs)
+    with torch.no_grad():
+        expected = (bound(DESIGNS + 1e-5) - bound(DESIGNS - 1e-5)) / 2e-5
+    torch.testing.assert_close(grad[:, 0], expected, rtol=1e-5, atol=1e-8)
 
 
 def test_bracket_narrows_with_more_inner_draws():
@@ -191,7 +246,9 @@ def test_outer_draws_are_batched_without_changing_the_bounds():
         torch.testing.assert_close(a, b, rtol=0, atol=1e-10)
 
 
-@pytest.mark.parametrize("likelihood", [_fixed_cov_likelihood, _theta_cov_likelihood])
+@pytest.mark.parametrize(
+    "likelihood", [_fixed_cov_likelihood, _theta_cov_likelihood, _theta_cov_mixture_likelihood]
+)
 def test_outer_blocks_do_not_change_the_bounds(monkeypatch, likelihood):
     """Blocks of outer draws bound the memory when every draw has its own covariance; every
     output, including the nested-subset terms, matches the one-block run."""
@@ -960,6 +1017,30 @@ def test_vnmc_bounds_hold_and_close_for_an_imperfect_proposal():
         gaps.append((upper - lower).mean(0))
     assert (gaps[1] < 0.1 * gaps[0]).all()
     assert (gaps[1] < 0.01).all()
+
+
+class _WideProposal:
+    """N(0, 1.5^2) draws for the mixture model, wider than its prior."""
+
+    names = ["a"]
+    normal = torch.distributions.Normal(0.0, 1.5)
+
+    def sample(self, y, design, n):
+        theta = self.normal.sample((n, len(y), 1)).to(torch.float64)
+        return theta, self.log_prob(theta, y, design)
+
+    def log_prob(self, theta, y, design):
+        return self.normal.log_prob(theta).sum(-1)
+
+
+def test_vnmc_averages_out_an_unknown_noise_level():
+    lower, upper, _ = _run_vnmc(
+        _WideProposal(), 4000, _theta_cov_mixture_likelihood, n_outer=1000, chunk_size=400_000
+    )
+    se = lower.std(0) / math.sqrt(len(lower))
+    assert ((upper - lower).mean(0) < 0.03).all()
+    for bound in (lower, upper):
+        assert ((bound.mean(0) - _exact_mixture_eig()).abs() < 4 * se + 0.03).all()
 
 
 def test_vnmc_lower_bound_survives_a_proposal_that_misses_the_posterior():

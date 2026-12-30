@@ -39,6 +39,11 @@ How (``nmc_eig`` -> ``_nmc_bounds``):
 5. After the whole chunks nearest a half, quarter and eighth of M, keep the NMC terms so far
    (``inner["upper_by_n_inner"]``), for the bias estimate below.
 
+When the noise depends on an unknown that is not a parameter, such as a galaxy's size in num_visits,
+the likelihood returns the K Gaussians and log-weights of its average over that unknown. y is then
+drawn from one of them, the same one at every design, and log p(y | theta) in steps 3 and 4 is
+logsumexp_k [log w_k + log N(y; mu(theta), C_k(theta))]. The EIG is that of the parameters alone.
+
 Error and sample sizes. The pool-mean EIG (mean over designs and outer draws) has mean squared
 error ~ sigma^2 / N + (b / M)^2: sigma is the spread of the per-draw terms (outer noise, falls with
 N) and b / M the NMC bias (inner, falls only with M), b = 1/2 E_y[Var_theta p(y | theta) / p(y)^2].
@@ -136,31 +141,58 @@ def _log_det(L):
     return torch.diagonal(L, dim1=-2, dim2=-1).log().sum(-1)
 
 
-def _inner_logsumexp(y, mean, L):
-    """logsumexp_j of log N(y_i | mean_j, L_j L_j^T) and of twice it, per outer sample and design,
-    up to -n/2 log 2pi (doubled for the second).
+def _gaussians(likelihood, parameters, designs):
+    """The likelihood as a mixture of K Gaussians with one mean (K = 1 unless it returns weights).
 
-    y: (N, D, n) observations; mean: (c, D, n) inner means; L: (1 or c, D, n, n) Cholesky
-    factors, leading axis 1 when the covariance does not depend on theta. Returns two (N, D).
+    Returns the mean (..., n_data), Cholesky factors (K, n, D, n_data, n_data), whose parameter and
+    design axes are 1 when the covariance does not depend on them, and log-weights (K,).
+    """
+    mean, covariance, *log_weights = likelihood(parameters, designs)
+    if not log_weights:
+        covariance, log_weights = covariance[None], [mean.new_zeros(1)]
+    batch = covariance.shape[1:-2]
+    covariance = covariance.reshape(
+        len(covariance), *(1,) * (2 - len(batch)), *batch, *covariance.shape[-2:]
+    )
+    return mean, torch.linalg.cholesky(covariance), *log_weights
+
+
+def _log_mixture(residual, L, log_weights):
+    """log sum_k w_k N(residual | 0, L_k L_k^T) up to -n/2 log 2pi, for residuals (..., n) and
+    Cholesky factors (K, ..., n, n)."""
+    z = torch.linalg.solve_triangular(L, residual.unsqueeze(-1), upper=False).squeeze(-1)
+    log_densities = -0.5 * z.pow(2).sum(-1) - _log_det(L)
+    return (log_densities.movedim(0, -1) + log_weights).logsumexp(-1)
+
+
+def _inner_logsumexp(y, mean, L, log_weights):
+    """logsumexp_j of log p(y_i | theta_j) and of twice it, per outer sample and design, up to
+    -n/2 log 2pi (doubled for the second), where p(. | theta_j) is a mixture of N(mean_j, L_kj L_kj^T).
+
+    y: (N, D, n) observations; mean: (c, D, n) inner means; L: (K, 1 or c, D, n, n) Cholesky
+    factors, second axis 1 when the covariance does not depend on theta; log_weights: (K,).
+    Returns two (N, D).
     """
     n_outer, n_designs, _ = y.shape
     out = torch.empty(2, n_outer, n_designs, dtype=y.dtype, device=y.device)
     for d in range(n_designs):
-        if L.shape[0] == 1:
-            Ld = L[0, d]
+        if L.shape[:2] == (1, 1):
+            Ld = L[0, 0, d]
             yw = torch.linalg.solve_triangular(Ld, y[:, d].T, upper=False)  # (n, N)
             mw = torch.linalg.solve_triangular(Ld, mean[:, d].T, upper=False)  # (n, c)
             sq = yw.pow(2).sum(0)[:, None] + mw.pow(2).sum(0)[None, :] - 2.0 * yw.T @ mw
             out[0, :, d] = torch.logsumexp(-0.5 * sq, dim=1) - _log_det(Ld)
             out[1, :, d] = torch.logsumexp(-sq, dim=1) - 2.0 * _log_det(Ld)
             continue
-        block = max(1, _SOLVE_ELEMENTS // n_outer)
+        block = max(1, _SOLVE_ELEMENTS // (n_outer * len(L)))
+        Ld = L[:, :, d].expand(-1, len(mean), -1, -1)
         acc = torch.full((2, n_outer), -math.inf, dtype=y.dtype, device=y.device)
-        for s in range(0, mean.shape[0], block):
-            Lj = L[s : s + block, d]  # (b, n, n)
+        for s in range(0, len(mean), block):
+            Lj = Ld[:, s : s + block]  # (K, b, n, n)
             r = y[None, :, d] - mean[s : s + block, d, None]  # (b, N, n)
             z = torch.linalg.solve_triangular(Lj, r.transpose(1, 2), upper=False)
-            ll = -0.5 * z.pow(2).sum(1) - _log_det(Lj)[:, None]  # (b, N)
+            ll = -0.5 * z.pow(2).sum(2) - _log_det(Lj)[:, :, None]  # (K, b, N)
+            ll = (ll + log_weights[:, None, None]).logsumexp(0)
             acc = torch.logaddexp(acc, torch.stack([ll, 2.0 * ll]).logsumexp(dim=1))
         out[:, :, d] = acc
     return out[0], out[1]
@@ -179,7 +211,8 @@ def nmc_eig(likelihood, sample_prior, designs, n_outer, n_inner, chunk_size):
     Args:
         likelihood: ``likelihood(parameters, designs) -> (mean, covariance)``, broadcasting
             parameters batch_theta + (1,) against designs batch_d + (n_design_dims,) into mean
-            (..., n_data) and covariance (..., n_data, n_data).
+            (..., n_data) and covariance (..., n_data, n_data); or ``(mean, covariance,
+            log_weights)`` for a mixture (``BaseExperiment.likelihood``).
         sample_prior: ``sample_prior(n) -> {name: (n, 1) tensor}``, independent prior draws.
         designs: (D, n_design_dims) design pool.
         n_outer: Draws of (theta_0, y) per design; the same theta_0 and noise for every design.
@@ -214,32 +247,31 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
     def draw(parameters):
         parameters = {k: v.unsqueeze(1) for k, v in parameters.items()}  # (n, 1, 1)
         n = next(iter(parameters.values())).shape[0]
-        mean, covariance = likelihood(parameters, designs)
-        # Keep the covariance's theta axis at 1 when it has none; give it the design axis.
-        covariance = covariance.reshape((1,) * (4 - covariance.dim()) + covariance.shape)
-        covariance = covariance.expand(-1, n_designs, -1, -1)
-        if covariance.shape[0] not in (1, n):
+        mean, L, log_weights = _gaussians(likelihood, parameters, designs)
+        if L.shape[1] not in (1, n) or L.shape[2] not in (1, n_designs):
             raise ValueError(
-                f"covariance batch {tuple(covariance.shape[:-2])} does not match "
-                f"({n}, {n_designs}) theta x design"
+                f"covariance batch {tuple(L.shape[1:3])} does not match ({n}, {n_designs}) theta x design"
             )
-        return mean.expand(n, n_designs, mean.shape[-1]), torch.linalg.cholesky(covariance)
+        L = L.expand(-1, -1, n_designs, -1, -1)
+        return mean.expand(n, n_designs, mean.shape[-1]), L, log_weights
 
     # The outer draws go through the likelihood in batches of the inner chunk size: an emulator's
     # activations for every outer draw at once can exceed GPU memory.
     batch = next(iter(inner[0].values())).shape[0]
     n_outer = next(iter(outer.values())).shape[0]
     # Two draws tell whether the covariance depends on theta, and so how much each outer draw
-    # holds: its mean (D, n_data) and, if so, its Cholesky factors (D, n_data, n_data).
+    # holds: its mean (D, n_data) and, if so, its Cholesky factors (K, D, n_data, n_data).
     with torch.no_grad():
-        probe_mean, probe_L = draw({k: v[:2] for k, v in outer.items()})
+        probe_mean, probe_L, log_weights = draw({k: v[:2] for k, v in outer.items()})
     n_data = probe_mean.shape[-1]
-    per_draw = n_designs * n_data * (1 + (n_data if probe_L.shape[0] > 1 else 0))
+    per_draw = n_designs * n_data * (1 + (len(probe_L) * n_data if probe_L.shape[1] > 1 else 0))
     block = max(1, _OUTER_BLOCK_ELEMENTS // per_draw)
     generator = torch.Generator(probe_mean.device).manual_seed(noise_seed)
     eps = torch.randn(
         n_outer, 1, n_data, dtype=probe_mean.dtype, device=probe_mean.device, generator=generator
     )
+    # The mixture component behind each outer draw's data, the same at every design.
+    component = torch.multinomial(log_weights.exp(), n_outer, replacement=True, generator=generator)
     snapshots = {max(1, round(len(inner) / 2**k)) for k in (1, 2, 3)} - {len(inner)}
     blocks = []
     for b in range(0, n_outer, block):
@@ -248,19 +280,24 @@ def _nmc_bounds(likelihood, outer, inner, noise_seed, designs):
         parts = [
             draw({k: v[s : s + batch] for k, v in outer_b.items()}) for s in range(0, n_b, batch)
         ]
-        mean_0 = torch.cat([mean for mean, _ in parts])
-        # A covariance with no theta axis comes back with leading axis 1 from every batch.
-        fixed = batch > 1 and all(L.shape[0] == 1 for _, L in parts)
-        L_0 = parts[0][1] if fixed else torch.cat([L for _, L in parts])
+        mean_0 = torch.cat([mean for mean, _, _ in parts])
+        # A covariance with no theta axis comes back with that axis 1 from every batch.
+        fixed = batch > 1 and all(L.shape[1] == 1 for _, L, _ in parts)
+        L_0 = parts[0][1] if fixed else torch.cat([L for _, L, _ in parts], dim=1)
         eps_b = eps[b : b + block]
-        if L_0.shape[0] == 1:
-            # matmul over a broadcast outer axis would copy the factors for every outer draw;
-            # this gives (D, n_b, n_data), transposed to (n_b, D, n_data).
-            noise = (eps_b[:, 0] @ L_0[0].mT).transpose(0, 1)
+        if len(L_0) > 1:
+            L_y = L_0.expand(-1, n_b, -1, -1, -1)[component[b : b + block], torch.arange(n_b)]
+            noise = (L_y @ eps_b.unsqueeze(-1)).squeeze(-1)
+            log_lik_0 = _log_mixture(noise, L_0, log_weights)  # (n_b, D)
         else:
-            noise = (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1)
+            if fixed:
+                # matmul over a broadcast outer axis would copy the factors for every outer draw;
+                # this gives (D, n_b, n_data), transposed to (n_b, D, n_data).
+                noise = (eps_b[:, 0] @ L_0[0, 0].mT).transpose(0, 1)
+            else:
+                noise = (L_0[0] @ eps_b.unsqueeze(-1)).squeeze(-1)
+            log_lik_0 = -0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0[0])  # (n_b, D)
         y = mean_0 + noise
-        log_lik_0 = -0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0)  # (n_b, D)
         blocks.append(_inner_terms(draw, y, log_lik_0, inner, snapshots))
     upper_by_n_inner = {m: torch.cat([u[m] for _, _, u, _ in blocks]) for m in blocks[0][2]}
     lower = torch.cat([lo for lo, _, _, _ in blocks])
@@ -386,15 +423,17 @@ def vnmc_eig(
     theta_0 = torch.cat([parameters[name] for name in proposal.names], dim=-1)  # (N, n_params)
     log_prior_0 = prior_log_prob(theta_0)
 
-    def gaussian(theta, design):
-        """Mean (m, R, n_data) and Cholesky factors (m or 1, R or 1, n_data, n_data)."""
+    def gaussians(theta, design):
+        """Mean (m, R, n_data), Cholesky factors (K, m or 1, R or 1, n_data, n_data), log-weights."""
         parameters = {name: theta[..., i : i + 1] for i, name in enumerate(proposal.names)}
-        mean, covariance = likelihood(parameters, design.reshape(1, 1, -1))
-        covariance = covariance.reshape((1,) * (4 - covariance.dim()) + covariance.shape)
-        return mean, torch.linalg.cholesky(covariance)
+        return _gaussians(likelihood, parameters, design.reshape(1, 1, -1))
 
-    n_data = gaussian(theta_0[None, :1], designs[0])[0].shape[-1]
-    eps = torch.randn(n_outer, n_data, dtype=theta_0.dtype, device=theta_0.device)
+    mean, _, log_weights = gaussians(theta_0[None, :1], designs[0])
+    eps = torch.randn(n_outer, mean.shape[-1], dtype=theta_0.dtype, device=theta_0.device)
+    # The mixture component behind each outer draw's data, the same at every design.
+    component = torch.zeros(n_outer, dtype=torch.long, device=theta_0.device)
+    if len(log_weights) > 1:
+        component = torch.multinomial(log_weights.exp(), n_outer, replacement=True)
     sizes = sorted({max(1, n_inner // k) for k in (1, 2, 4, 8)})
     lower, cv2 = theta_0.new_empty(2, n_outer, len(designs))
     upper = {m: torch.empty_like(lower) for m in sizes}
@@ -403,9 +442,12 @@ def vnmc_eig(
         for b in range(0, n_outer, block):
             rows = slice(b, b + block)
             theta_b, eps_b = theta_0[rows], eps[rows]
-            mean_0, L_0 = gaussian(theta_b[None], design)
-            y = (mean_0 + (L_0 @ eps_b.unsqueeze(-1)).squeeze(-1))[0]  # (R, n_data)
-            log_lik_0 = (-0.5 * eps_b.pow(2).sum(-1) - _log_det(L_0))[0]  # (R,)
+            mean_0, L_0, _ = gaussians(theta_b[None], design)
+            L_0 = L_0[:, 0].expand(-1, len(theta_b), -1, -1)  # (K, R, n_data, n_data)
+            L_y = L_0[component[rows], torch.arange(len(theta_b))]
+            noise = (L_y @ eps_b.unsqueeze(-1)).squeeze(-1)
+            y = mean_0[0] + noise  # (R, n_data)
+            log_lik_0 = _log_mixture(noise, L_0, log_weights)  # (R,)
             log_w = []
             for s in range(0, n_inner, chunk_size):
                 theta, log_q = proposal.sample(y, design, min(chunk_size, n_inner - s))
@@ -413,9 +455,8 @@ def vnmc_eig(
                 inside = log_prior > -math.inf
                 # A draw outside the prior has weight 0, and the likelihood may not be defined there.
                 theta = torch.where(inside.unsqueeze(-1), theta, theta_b)
-                mean, L = gaussian(theta, design)
-                z = torch.linalg.solve_triangular(L, (y - mean).unsqueeze(-1), upper=False)
-                log_lik = -0.5 * z.squeeze(-1).pow(2).sum(-1) - _log_det(L)
+                mean, L, _ = gaussians(theta, design)
+                log_lik = _log_mixture(y - mean, L, log_weights)
                 log_w.append(torch.where(inside, log_lik + log_prior - log_q, -math.inf))
             log_w = torch.cat(log_w)  # (n_inner, R)
             log_w_0 = log_lik_0 + log_prior_0[rows] - proposal.log_prob(theta_b, y, design)

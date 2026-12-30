@@ -10,9 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
-- num_visits: `galaxy_sigma: desi` (`--galaxy-sigma desi`) sets each galaxy's size from its r magnitude, following the median
-  sizes of the empirical prior's DESI galaxies: 1.33 arcsec at r = 19.5, 0.22 at r = 23.5. A number still gives every galaxy
-  that width, and the default is still 2.0. `plot_diagnostics.py` takes the same values.
+- num_visits: `galaxy_sigma: desi` (`--galaxy-sigma desi`) makes each galaxy's size an unknown with a prior: the sizes of the
+  empirical prior's DESI galaxies at the galaxy's r magnitude. Training draws a size per galaxy, and the likelihood that `nmc`,
+  `vnmc` and the grid score is averaged over it. A number still gives every galaxy that width, and the default is still 2.0.
+  `plot_diagnostics.py` takes the same values. `scripts/fit_desi_galaxy_sizes.py` fits the size prior.
+- `nmc` and `vnmc` accept a likelihood that is a mixture of Gaussians with one mean, for an unknown that only changes the noise:
+  `BaseExperiment.likelihood` may return `(mean, covariance, log_weights)`.
 
 ## [0.17.0] - 2026-12-28
 

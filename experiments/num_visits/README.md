@@ -204,7 +204,7 @@ Unlike the blackbody model, absolute brightness is a **free amplitude** (`log_c_
 
 Photometric uncertainties are derived from a matched-filter signal-to-noise calculation on a simulated postage stamp:
 
-1. A Gaussian galaxy profile of width `galaxy_sigma` (sigma in arcsec, default 2.0; the half-light radius is 1.18 times this; or `desi`, a width that follows the galaxy's r magnitude, see below) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
+1. A Gaussian galaxy profile of width `galaxy_sigma` (sigma in arcsec, default 2.0; the half-light radius is 1.18 times this; or `desi`, an unknown width drawn for each galaxy, see below) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
 2. Source counts per pixel are `F * p`, with `F` from the model magnitude, the zeropoint, and the total exposure time (`N_visits * t_visit`, where `t_visit = 30 s` by default: 2 exposures of 15 s each).
 3. Noise variance per pixel sums four terms:
    - **Sky background**: `sbar * N_visits * t_visit * (pixel_scale)^2`, where `sbar` is the dark-sky brightness in counts/s/arcsec^2.
@@ -224,27 +224,36 @@ Photometric uncertainties are derived from a matched-filter signal-to-noise calc
 
 Set `galaxy_sigma` and `mag_err_sys` in `train_args.yaml`, or on the command line with `--galaxy-sigma` and `--mag-err-sys`. The defaults treat every galaxy as large: at `galaxy_sigma: 2.0` the 6.2 arcsec stamp holds only 77% of the flux (99% at 1.0, 100% at 0.5 and below), and one r-band visit reaches 22.6 mag at 5 sigma, against 24.0 mag at 0.5 and 24.7 mag for a point source. To see what each noise source contributes, run `python -m bedcosmo.num_visits.plot_diagnostics sigma-decomposition --galaxy-sigma 0.5 --mag-err-sys 0.005` (`--galaxy-sigma desi` needs `--filters` with r).
 
-#### Size from the r magnitude (`galaxy_sigma: desi`)
+#### Unknown sizes with a DESI prior (`galaxy_sigma: desi`)
 
-One width cannot suit both bright and faint galaxies. With `galaxy_sigma: desi` (or `--galaxy-sigma desi`) each galaxy gets the typical width of a DESI galaxy of its r magnitude:
+One width cannot suit both bright and faint galaxies, and galaxies of one brightness differ in size too. With `galaxy_sigma: desi` (or `--galaxy-sigma desi`) every simulated galaxy draws its size from those of real DESI galaxies of its r magnitude. The size is a nuisance parameter: it changes the noise, nobody is told its value, and the likelihood averages over it. It is not one of the model's parameters, so the flow neither infers it nor sees it, and the EIG is that of the other parameters.
 
-| r (mag) | 17.5 | 19.5 | 20.5 | 21.5 | 22.5 | 23.5 | 25.5 |
-|---|---|---|---|---|---|---|---|
-| sigma (arcsec) | 1.9 | 1.33 | 1.00 | 0.72 | 0.39 | 0.22 | 0.07 |
+The size prior is a table of widths (sigma, arcsec). At each r magnitude the galaxies are ranked by size and split into nine groups, and each group has its mean size:
 
-`log(sigma)` is linear in r between these points and constant beyond them (`desi_galaxy_sigma`). r is the noise-free model magnitude, so the size is fixed by the galaxy and does not depend on the visits or the simulated data. It is neither a parameter nor a flow input. `m2` and `m3` are tabulated every 0.01 mag in r and interpolated, which keeps the errors within 1e-5 of a stamp rendered at the exact size. The filters must include r.
+| r (mag) | smallest 20% | next 20% | middle 20% | next 15% | next 11% | next 7% | next 4% | next 2% | largest 1% |
+|---|---|---|---|---|---|---|---|---|---|
+| 19.82 | 0.29 | 0.99 | 1.42 | 2.02 | 3.05 | 3.61 | 4.95 | 6.14 | 8.66 |
+| 20.60 | 0.35 | 0.87 | 1.18 | 1.53 | 1.91 | 2.46 | 3.21 | 4.40 | 5.67 |
+| 21.59 | 0.15 | 0.56 | 0.81 | 1.09 | 1.44 | 1.87 | 2.44 | 3.41 | 6.07 |
+| 22.69 | 0.06 | 0.27 | 0.42 | 0.60 | 0.82 | 1.08 | 1.42 | 1.95 | 3.42 |
+| 23.39 | 0.00 | 0.20 | 0.28 | 0.38 | 0.50 | 0.67 | 0.90 | 1.24 | 2.21 |
+| 24.13 | 0.00 | 0.02 | 0.20 | 0.27 | 0.35 | 0.52 | 0.69 | 0.97 | 1.53 |
 
-The five values from r = 19.5 to 23.5 are medians in 1 mag bins (19 to 20, and so on) for the DESI galaxies behind the empirical prior. The width is `SHAPE_R / 1.177`, where `SHAPE_R` is the PSF-corrected half-light radius from the Legacy Surveys, and r is `22.5 - 2.5 log10(FLUX_R)`, not corrected for dust. Both are in the `FIBERMAP` of the local redrock files. 12,546 of the 13,070 galaxies have this photometry.
+`pyro_model` draws the group (sample site `size_group`) with these probabilities, and the width is linear in r between the rows and constant beyond them. r is the noise-free model magnitude, so the filters must include r. With one of nine sizes per galaxy, the likelihood is an exact sum of nine Gaussians, and simulation, grid and NMC all use the same one. Nine sizes are enough: the likelihood is within 0.004 bits of the one with the full DESI distribution. `m2` and `m3` come from a closed form of the rendered stamp, since galaxy and PSF are both Gaussian.
 
-Limits of the relation:
+The table comes from `scripts/fit_desi_galaxy_sizes.py`, which reads the DESI galaxies behind the empirical prior. The width is `SHAPE_R / 1.177`, where `SHAPE_R` is the PSF-corrected half-light radius from the Legacy Surveys (0 for a point source). r is the magnitude of the DESI spectrum, which is what the prior's brightness is fitted to; each row is the median r of a 1 mag bin. 12,522 of the 13,070 galaxies have both.
 
-- The galaxies are DESI targets, not LSST's faint population.
-- 17% of them are unresolved (`SHAPE_R = 0`) and count as size 0 in the medians: 30% at r = 23 to 24, 9% or less in the brighter bins. The sizes of the resolved ones scatter by 0.19 dex around the relation, which it ignores.
-- The points at r = 17.5 and 25.5 are extrapolations. The 129 galaxies at r = 18 to 19 have a median of 1.94 arcsec, against 1.59 from the relation at r = 18.5. Most galaxies fainter than r = 24 are unresolved.
-- r is the total magnitude in the Legacy Surveys. The prior's magnitudes come from DESI fiber spectra, which miss light of large galaxies: at r = 22 to 23 the spectra are typically 0.4 mag fainter, at r = 19 to 20 1.2 mag. The prior's galaxies therefore get a median size of 0.26 arcsec, where the real ones have 0.33.
-- The size is the same in every band.
+What it does with a 0.005 mag systematic error, by a k-NN estimate of the entropy of the magnitudes: the nominal design's EIG is 24.55 bits, 0.54 of them lost to not knowing the size. A fixed 0.5 arcsec gives 24.33. The best of the 100 default designs is the same for both, and the rankings agree (rank correlation 0.998).
 
-The errors are computed in torch on the experiment's device and are differentiable in the magnitudes and the visits, including through the size. `./submit.sh nmc --optimize-design` needs the gradient in the visits. Where the cap binds, the gradient is zero.
+Limits of the size prior:
+
+- The galaxies are DESI targets, not LSST's faint population. The spectra and redshifts of the empirical prior have the same limit.
+- Only 69 galaxies are behind the row at r = 19.82 and 271 behind the one at 24.13. Beyond those magnitudes the sizes are extrapolated.
+- The spectrum's r misses light of large galaxies outside the fiber: at r = 22 to 23 it is typically 0.4 mag fainter than the total magnitude. The table matches sizes to the brightness that the prior uses, but the prior's galaxies are that much fainter than the real ones.
+- Size depends on r alone, not on redshift or galaxy type, and is the same in every band.
+- LSST would measure each galaxy's size along with its magnitudes. That measurement is not part of the simulated data.
+
+`plot_diagnostics` shows galaxies of the middle group. The errors are computed in torch on the experiment's device and are differentiable in the magnitudes and the visits, including through the size. `./submit.sh nmc --optimize-design` needs the gradient in the visits. Where the cap binds, the gradient is zero.
 
 ### 3. Generative model (`pyro_model`)
 
@@ -262,11 +271,11 @@ For the `empirical` model:
 
 Both variants then share the same noise model:
 
-3. Compute per-filter magnitude errors `sigma = _magnitude_errors(mu, N_visits)` (§2).
+3. Compute per-filter magnitude errors `sigma = _magnitude_errors(mu, N_visits)` (§2). With `galaxy_sigma: desi`, first draw the galaxy's size group.
 4. Build a **diagonal** covariance matrix `C = diag(sigma^2)` — the six band magnitudes are independent given the SED.
 5. Sample observed magnitudes `y ~ MultivariateNormal(mu, C)`.
 
-Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair.
+Steps 2–4 are `likelihood(parameters, nvisits) -> (mu, C)`, which `pyro_model` calls after sampling the prior. The grid calculation (`unnorm_lfunc`) and the nested Monte Carlo job (`./submit.sh nmc`, see the top-level `README.md`) evaluate the same `likelihood`, so all three score one model. With `galaxy_sigma: desi`, `likelihood` called without a `size_group` returns the average over sizes: `(mu, C, log_weights)`, with nine covariances on the leading axis of `C`. That makes `nmc` about 7 times slower on the empirical prior and `vnmc`'s likelihood about 8% slower. The mean depends on the SED parameters alone; `C` depends on them and the visits, so NMC factors it per (draw, design) pair.
 
 With the empirical prior, NMC draws every row from the fitted density itself (joint spline, ILR flow or KDE), as training and evaluation do. Check the bracket: these posteriors are far narrower than the prior, and at 10⁶ inner draws the PCE and NMC bounds of the default DESI8 prior are still about 10 bits apart at the nominal design.
 
