@@ -28,6 +28,7 @@ from bedcosmo.util import (
     _central_params_as_dict,
     get_experiment_config_path,
     load_prior_flow_from_file,
+    parse_galaxy_sigma,
 )
 from bedcosmo.base import BaseExperiment
 from bedcosmo.custom_dist import EmpiricalPrior, constrained_prior_log_prob
@@ -67,6 +68,23 @@ s0 = {"u": 26.52, "g": 28.51, "r": 28.36, "i": 28.17, "z": 27.78, "y": 26.82}
 B = {"u": 23.05, "g": 22.25, "r": 21.2, "i": 20.46, "z": 19.61, "y": 18.6}
 
 fiducial_nvisits = {"u": 70, "g": 100, "r": 230, "i": 230, "z": 200, "y": 200}
+
+# Size-magnitude relation behind galaxy_sigma="desi": Gaussian width (arcsec) against r. From
+# r = 19.5 to 23.5 these are the medians, in 1 mag bins, of the Legacy Surveys half-light radii of
+# the empirical prior's DESI galaxies (SHAPE_R / 1.177, point sources as 0). The two end points
+# are rough extrapolations.
+DESI_R_MAGS = (17.5, 19.5, 20.5, 21.5, 22.5, 23.5, 25.5)
+DESI_SIGMAS = (1.9, 1.33, 1.00, 0.72, 0.39, 0.22, 0.07)
+
+
+def desi_galaxy_sigma(r_mag):
+    """Gaussian width (arcsec) of a DESI galaxy of magnitude ``r_mag``.
+
+    The log of the width is linear in r between the points above, and constant beyond them.
+    """
+    return np.exp(np.interp(r_mag, DESI_R_MAGS, np.log(DESI_SIGMAS)))
+
+
 # Sky brightness per arcsec^2 per second
 # At sky magnitude B[k]: flux = 10^(-0.4*(B[k] - s0[k])) photons/sec/arcsec^2
 sbar = {}
@@ -302,9 +320,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.stamp_size = stamp_size
         self.read_noise = read_noise
         self.dark_current = dark_current
-        self.galaxy_sigma = float(galaxy_sigma)
-        if self.galaxy_sigma <= 0:
-            raise ValueError(f"galaxy_sigma must be positive (arcsec), got {galaxy_sigma}")
+        self.galaxy_sigma = parse_galaxy_sigma(galaxy_sigma)
         self.mag_err_sys = float(mag_err_sys)
         if self.mag_err_sys < 0:
             raise ValueError(f"mag_err_sys must be non-negative (mag), got {mag_err_sys}")
@@ -312,10 +328,26 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.n_exp_per_visit = n_exp_per_visit
         self.exposure_time = exposure_time
         self.visit_time = exposure_time * n_exp_per_visit
-        self._base_img = self._calculate_base_profile()
         # Matched-filter moments of the unit-flux stamp, sum(p^2) and sum(p^3) over its pixels.
-        self._stamp_m2 = float((self._base_img**2).sum())
-        self._stamp_m3 = float((self._base_img**3).sum())
+        if self.galaxy_sigma == "desi":
+            if "r" not in self.filters_list:
+                raise ValueError(
+                    "galaxy_sigma='desi' sets each galaxy's size from its r magnitude, but the "
+                    f"filters are {self.filters_list}"
+                )
+            # Tabulated every 0.01 mag in r, for _stamp_moments to interpolate.
+            stamps = self._render_stamps(
+                desi_galaxy_sigma(np.linspace(DESI_R_MAGS[0], DESI_R_MAGS[-1], 801))
+            )
+            self._stamp_table = torch.tensor(
+                np.stack([(stamps**2).sum(axis=(1, 2)), (stamps**3).sum(axis=(1, 2))]),
+                device=self.device,
+                dtype=torch.float64,
+            )
+        else:
+            self._base_img = self._render_stamps([self.galaxy_sigma])[0]
+            self._stamp_m2 = float((self._base_img**2).sum())
+            self._stamp_m3 = float((self._base_img**3).sum())
         self._zeropoints = torch.tensor(
             [s0[band] for band in self.filters_list], device=self.device, dtype=torch.float64
         )
@@ -893,13 +925,15 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         return prior, latex_labels, model_parameters
 
     @profile_method
-    def _calculate_base_profile(self):
-        gal = galsim.Gaussian(flux=1.0, sigma=self.galaxy_sigma)
+    def _render_stamps(self, sigmas):
+        """Unit-flux stamps (n, stamp_size, stamp_size) of galaxies of width ``sigmas`` (arcsec)."""
         psf = galsim.Gaussian(fwhm=0.67)
-        profile = galsim.Convolve([gal, psf])
-        image = galsim.ImageD(self.stamp_size, self.stamp_size, scale=self.pixel_scale)
-        profile.drawImage(image=image)
-        return image.array.copy()
+        stamps = np.empty((len(sigmas), self.stamp_size, self.stamp_size))
+        for stamp, sigma in zip(stamps, sigmas):
+            profile = galsim.Convolve([galsim.Gaussian(flux=1.0, sigma=sigma), psf])
+            image = galsim.ImageD(self.stamp_size, self.stamp_size, scale=self.pixel_scale)
+            stamp[:] = profile.drawImage(image=image).array
+        return stamps
 
     @profile_method
     def init_designs(
@@ -1587,6 +1621,22 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         # Convert back to float64 for consistency
         return F_per_AA.to(torch.float64)
 
+    def _stamp_moments(self, mags):
+        """sum(p^2) and sum(p^3) of each source's unit-flux stamp p.
+
+        Constants, or (..., 1) tensors interpolated at the source's r magnitude when
+        ``galaxy_sigma`` is 'desi'.
+        """
+        if self.galaxy_sigma != "desi":
+            return self._stamp_m2, self._stamp_m3
+        last = self._stamp_table.shape[1] - 1
+        r_mags = mags[..., self.filters_list.index("r"), None]
+        position = (r_mags - DESI_R_MAGS[0]) / (DESI_R_MAGS[-1] - DESI_R_MAGS[0]) * last
+        position = position.clamp(0, last)
+        i = position.long().clamp(0, last - 1)
+        weight = position - i
+        return self._stamp_table[:, i] * (1 - weight) + self._stamp_table[:, i + 1] * weight
+
     @profile_method
     def _magnitude_errors(self, mags, nvisits):
         """Magnitude errors of a matched filter on the source's postage stamp.
@@ -1596,17 +1646,15 @@ class NumVisits(BaseExperiment, CosmologyMixin):
 
             SNR^2 = N (F sum(p^2))^2 / (F sum(p^3) + B sum(p^2)).
 
+        With ``galaxy_sigma='desi'`` the stamp follows the source's own r magnitude in ``mags``.
         The systematic error ``mag_err_sys`` adds in quadrature whatever the visits, and
         ``mag_err_cap`` bounds the total.
 
         ``mags`` and ``nvisits`` are (..., num_filters) and broadcast. Differentiable in both.
         """
         flux = 10.0 ** (-0.4 * (mags - self._zeropoints)) * self.visit_time
-        snr2 = (
-            nvisits
-            * (flux * self._stamp_m2) ** 2
-            / (flux * self._stamp_m3 + self._background_var * self._stamp_m2)
-        )
+        m2, m3 = self._stamp_moments(mags)
+        snr2 = nvisits * (flux * m2) ** 2 / (flux * m3 + self._background_var * m2)
         coeff = 2.5 / math.log(10.0)
         # sigma^2 = (coeff / SNR)^2 + mag_err_sys^2, written as an SNR^2.
         snr2 = snr2 / (1.0 + snr2 * (self.mag_err_sys / coeff) ** 2)

@@ -204,7 +204,7 @@ Unlike the blackbody model, absolute brightness is a **free amplitude** (`log_c_
 
 Photometric uncertainties are derived from a matched-filter signal-to-noise calculation on a simulated postage stamp:
 
-1. A Gaussian galaxy profile of width `galaxy_sigma` (sigma in arcsec, default 2.0; the half-light radius is 1.18 times this) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered once, when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
+1. A Gaussian galaxy profile of width `galaxy_sigma` (sigma in arcsec, default 2.0; the half-light radius is 1.18 times this; or `desi`, a width that follows the galaxy's r magnitude, see below) convolved with a Gaussian PSF (FWHM = 0.67 arcsec) is rendered when the experiment is built, onto a pixel grid (pixel scale 0.2 arcsec, stamp size 31x31) using GalSim. This gives the fraction `p` of the source's flux in each pixel.
 2. Source counts per pixel are `F * p`, with `F` from the model magnitude, the zeropoint, and the total exposure time (`N_visits * t_visit`, where `t_visit = 30 s` by default: 2 exposures of 15 s each).
 3. Noise variance per pixel sums four terms:
    - **Sky background**: `sbar * N_visits * t_visit * (pixel_scale)^2`, where `sbar` is the dark-sky brightness in counts/s/arcsec^2.
@@ -222,9 +222,29 @@ Photometric uncertainties are derived from a matched-filter signal-to-noise calc
 
    The total is capped at `mag_err_cap` (default 10 mag, effectively undetectable), which also covers a source with no flux or a band with no visits, and floored at `1e-6`. With `mag_err_cap=None` there is no cap, and those two cases get `sigma_m = 1.1e10`.
 
-Set both in `train_args.yaml`, or on the command line with `--galaxy-sigma` and `--mag-err-sys`. The defaults treat every galaxy as large: at `galaxy_sigma: 2.0` the 6.2 arcsec stamp holds only 77% of the flux (99% at 1.0, 100% at 0.5 and below), and one r-band visit reaches 22.6 mag at 5 sigma, against 24.0 mag at 0.5 and 24.7 mag for a point source. To see what each noise source contributes, run `python -m bedcosmo.num_visits.plot_diagnostics sigma-decomposition --galaxy-sigma 0.5 --mag-err-sys 0.005`.
+Set `galaxy_sigma` and `mag_err_sys` in `train_args.yaml`, or on the command line with `--galaxy-sigma` and `--mag-err-sys`. The defaults treat every galaxy as large: at `galaxy_sigma: 2.0` the 6.2 arcsec stamp holds only 77% of the flux (99% at 1.0, 100% at 0.5 and below), and one r-band visit reaches 22.6 mag at 5 sigma, against 24.0 mag at 0.5 and 24.7 mag for a point source. To see what each noise source contributes, run `python -m bedcosmo.num_visits.plot_diagnostics sigma-decomposition --galaxy-sigma 0.5 --mag-err-sys 0.005` (`--galaxy-sigma desi` needs `--filters` with r).
 
-The errors are computed in torch on the experiment's device and are differentiable in the magnitudes and the visits. `./submit.sh nmc --optimize-design` needs the gradient in the visits. Where the cap binds, the gradient is zero.
+#### Size from the r magnitude (`galaxy_sigma: desi`)
+
+One width cannot suit both bright and faint galaxies. With `galaxy_sigma: desi` (or `--galaxy-sigma desi`) each galaxy gets the typical width of a DESI galaxy of its r magnitude:
+
+| r (mag) | 17.5 | 19.5 | 20.5 | 21.5 | 22.5 | 23.5 | 25.5 |
+|---|---|---|---|---|---|---|---|
+| sigma (arcsec) | 1.9 | 1.33 | 1.00 | 0.72 | 0.39 | 0.22 | 0.07 |
+
+`log(sigma)` is linear in r between these points and constant beyond them (`desi_galaxy_sigma`). r is the noise-free model magnitude, so the size is fixed by the galaxy and does not depend on the visits or the simulated data. It is neither a parameter nor a flow input. `m2` and `m3` are tabulated every 0.01 mag in r and interpolated, which keeps the errors within 1e-5 of a stamp rendered at the exact size. The filters must include r.
+
+The five values from r = 19.5 to 23.5 are medians in 1 mag bins (19 to 20, and so on) for the DESI galaxies behind the empirical prior. The width is `SHAPE_R / 1.177`, where `SHAPE_R` is the PSF-corrected half-light radius from the Legacy Surveys, and r is `22.5 - 2.5 log10(FLUX_R)`, not corrected for dust. Both are in the `FIBERMAP` of the local redrock files. 12,546 of the 13,070 galaxies have this photometry.
+
+Limits of the relation:
+
+- The galaxies are DESI targets, not LSST's faint population.
+- 17% of them are unresolved (`SHAPE_R = 0`) and count as size 0 in the medians: 30% at r = 23 to 24, 9% or less in the brighter bins. The sizes of the resolved ones scatter by 0.19 dex around the relation, which it ignores.
+- The points at r = 17.5 and 25.5 are extrapolations. The 129 galaxies at r = 18 to 19 have a median of 1.94 arcsec, against 1.59 from the relation at r = 18.5. Most galaxies fainter than r = 24 are unresolved.
+- r is the total magnitude in the Legacy Surveys. The prior's magnitudes come from DESI fiber spectra, which miss light of large galaxies: at r = 22 to 23 the spectra are typically 0.4 mag fainter, at r = 19 to 20 1.2 mag. The prior's galaxies therefore get a median size of 0.26 arcsec, where the real ones have 0.33.
+- The size is the same in every band.
+
+The errors are computed in torch on the experiment's device and are differentiable in the magnitudes and the visits, including through the size. `./submit.sh nmc --optimize-design` needs the gradient in the visits. Where the cap binds, the gradient is zero.
 
 ### 3. Generative model (`pyro_model`)
 

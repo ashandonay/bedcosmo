@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.17.1] - 2026-12-29
+
+### Added
+
+- num_visits: `galaxy_sigma: desi` (`--galaxy-sigma desi`) sets each galaxy's size from its r magnitude, following the median
+  sizes of the empirical prior's DESI galaxies: 1.33 arcsec at r = 19.5, 0.22 at r = 23.5. A number still gives every galaxy
+  that width, and the default is still 2.0. `plot_diagnostics.py` takes the same values.
+
 ## [0.17.0] - 2026-12-28
 
 ### Changed

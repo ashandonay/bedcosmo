@@ -4,7 +4,7 @@ The mean depends on theta alone; the diagonal covariance on theta and the visits
 theta (n, 1) against designs (1, D) agrees with every pair evaluated alone, and unnorm_lfunc is
 the same density laid out on bayesdesign grids. The magnitude errors are a closed form of a
 matched filter over the pixels of a postage stamp plus a systematic error, differentiable in
-the magnitudes and the visits.
+the magnitudes and the visits. The galaxy on the stamp has one size, or follows its r magnitude.
 """
 
 import argparse
@@ -18,12 +18,14 @@ import torch
 
 from bedcosmo.nmc import optimize_designs
 from bedcosmo.num_visits.experiment import s0, sbar
-from bedcosmo.num_visits.plot_diagnostics import decompose_errors
+from bedcosmo.num_visits.plot_diagnostics import decompose_errors, make_experiment
 from bedcosmo.util import (
     add_config_args,
     finalize_train_run_args,
     init_experiment,
     load_train_config,
+    parse_extra_args,
+    parse_mlflow_params,
 )
 
 _MODELS = {
@@ -260,21 +262,96 @@ def test_gradients_in_magnitudes_are_finite_and_match_finite_differences(exp_sys
     torch.testing.assert_close(grad, (up - down) / 2e-4, rtol=1e-6, atol=0)
 
 
-@pytest.mark.parametrize("kwargs", [{"galaxy_sigma": 0.0}, {"mag_err_sys": -0.01}])
+@pytest.fixture(scope="module")
+def exp_desi():
+    return _experiment("bb", galaxy_sigma="desi", mag_err_sys=SYS)
+
+
+COLORS = torch.tensor([1.3, 0.4, 0.0], dtype=torch.float64)  # u - r, g - r, r - r
+
+
+@pytest.mark.parametrize(
+    "r_mag, sigma",
+    [
+        (15.0, 1.9),  # constant beyond the ends of the relation
+        (20.5, 1.0),
+        (23.0, (0.39 * 0.22) ** 0.5),  # log-linear between its points
+        (30.0, 0.07),
+    ],
+)
+def test_desi_size_is_set_by_the_r_magnitude_alone(exp_desi, r_mag, sigma):
+    fixed = _experiment("bb", galaxy_sigma=sigma, mag_err_sys=SYS)
+    mags = r_mag + COLORS
+    torch.testing.assert_close(
+        exp_desi._magnitude_errors(mags, exp_desi.nominal_design),
+        fixed._magnitude_errors(mags, fixed.nominal_design),
+        rtol=1e-5,
+        atol=0,
+    )
+
+
+def test_desi_size_broadcasts_magnitudes_against_visits(exp_desi):
+    mags = torch.tensor([18.2, 21.7, 23.9, float("inf")])[:, None].double() + COLORS
+    designs = exp_desi.designs[:3].double()
+    errors = exp_desi._magnitude_errors(mags[:, None], designs[None])
+    for i, d in np.ndindex(4, 3):
+        torch.testing.assert_close(errors[i, d], exp_desi._magnitude_errors(mags[i], designs[d]))
+
+
+def test_desi_size_gradients_match_finite_differences(exp_desi):
+    # Mid-interval of the size table (0.01 mag), whose nodes are kinks.
+    r_mags = torch.tensor([16.005, 19.005, 21.705, 23.205, 24.505, 27.005], dtype=torch.float64)
+    mags = (r_mags[:, None] + COLORS).requires_grad_(True)
+    nvisits = exp_desi.nominal_design.expand(len(mags), -1).clone().requires_grad_(True)
+    grads = torch.autograd.grad(exp_desi._magnitude_errors(mags, nvisits).sum(), (mags, nvisits))
+    for wrt, grad, h in ((0, grads[0], 1e-4), (1, grads[1], 1e-2)):
+        for f in range(exp_desi.num_filters):
+            step = h * torch.eye(exp_desi.num_filters, dtype=torch.float64)[f]
+            with torch.no_grad():
+                up, down = (
+                    exp_desi._magnitude_errors(mags + s * (wrt == 0), nvisits + s * (wrt == 1))
+                    for s in (step, -step)
+                )
+            expected = (up - down).sum(-1) / (2 * h)
+            torch.testing.assert_close(grad[:, f], expected, rtol=1e-5, atol=1e-12)
+
+
+def test_desi_size_gradients_are_finite_for_a_source_without_flux(exp_desi):
+    mags = torch.full((exp_desi.num_filters,), float("inf"), dtype=torch.float64)
+    mags.requires_grad_(True)
+    (grad,) = torch.autograd.grad(
+        exp_desi._magnitude_errors(mags, exp_desi.nominal_design).sum(), mags
+    )
+    torch.testing.assert_close(grad, torch.zeros_like(grad))
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"galaxy_sigma": 0.0}, {"galaxy_sigma": "sdss"}, {"mag_err_sys": -0.01}]
+)
 def test_unphysical_noise_settings_raise(kwargs):
     with pytest.raises(ValueError, match=next(iter(kwargs))):
         _experiment("bb", **kwargs)
 
 
+def test_desi_size_needs_an_r_band():
+    with pytest.raises(ValueError, match="r magnitude"):
+        make_experiment(5000.0, ["u", "g"], galaxy_sigma="desi")
+
+
 @pytest.mark.parametrize(
-    "argv, expected",
+    "yaml_sigma, argv, expected",
     [
-        ([], (2.0, 0.0)),
-        (["--galaxy-sigma", "0.5", "--mag-err-sys", "0.005"], (0.5, 0.005)),
+        (2.0, [], (2.0, 0.0)),
+        (2.0, ["--galaxy-sigma", "0.5", "--mag-err-sys", "0.005"], (0.5, 0.005)),
+        (2.0, ["--galaxy-sigma", "desi"], ("desi", 0.0)),
+        ("desi", [], ("desi", 0.0)),
+        ("desi", ["--galaxy-sigma", "0.5"], (0.5, 0.0)),
     ],
 )
-def test_train_args_and_cli_flags_reach_the_noise_model(argv, expected):
+def test_train_args_and_cli_flags_reach_the_noise_model(yaml_sigma, argv, expected):
     config = load_train_config("num_visits", "bb")
+    assert config["galaxy_sigma"] == 2.0
+    config["galaxy_sigma"] = yaml_sigma
     parser = argparse.ArgumentParser()
     add_config_args(parser, config, skip_keys=set())
     args, unknown = parser.parse_known_args(argv)
@@ -282,14 +359,29 @@ def test_train_args_and_cli_flags_reach_the_noise_model(argv, expected):
     noise = {k: run_args[k] for k in ("galaxy_sigma", "mag_err_sys", "mag_err_cap")}
     exp = _experiment("bb", **noise)
     assert (exp.galaxy_sigma, exp.mag_err_sys) == expected
+    # A saved run comes back from MLflow as strings; eval and grid parse their own flags.
+    reloaded = parse_mlflow_params({k: str(v) for k, v in noise.items()})
+    assert reloaded["galaxy_sigma"] == expected[0]
+    if "--galaxy-sigma" in argv:
+        assert parse_extra_args(argv)["galaxy_sigma"] == expected[0]
 
 
-def test_diagnostic_decomposition_adds_up_to_the_magnitude_errors():
-    exp = _experiment("bb", galaxy_sigma=0.5, mag_err_sys=SYS)
+def test_misspelled_size_is_rejected_on_the_command_line(capsys):
+    parser = argparse.ArgumentParser()
+    add_config_args(parser, {"galaxy_sigma": 2.0}, skip_keys=set())
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--galaxy-sigma", "dessi"])
+    assert "--galaxy-sigma" in capsys.readouterr().err
+
+
+# The decomposition renders each galaxy's own stamp; the errors interpolate its moments.
+@pytest.mark.parametrize("galaxy_sigma, rtol", [(0.5, 1e-10), ("desi", 1e-5)])
+def test_diagnostic_decomposition_adds_up_to_the_magnitude_errors(galaxy_sigma, rtol):
+    exp = _experiment("bb", galaxy_sigma=galaxy_sigma, mag_err_sys=SYS)
     parts = decompose_errors(exp, np.array([0.02, 0.1, 0.3]))
     errors = exp._magnitude_errors(torch.tensor(parts["mags"]), exp.nominal_design)
-    np.testing.assert_allclose(parts["sigma_mag"], errors.numpy(), rtol=1e-10)
-    np.testing.assert_allclose(parts["frac_sys"], (SYS / errors.numpy()) ** 2, rtol=1e-10)
+    np.testing.assert_allclose(parts["sigma_mag"], errors.numpy(), rtol=rtol)
+    np.testing.assert_allclose(parts["frac_sys"], (SYS / errors.numpy()) ** 2, rtol=2 * rtol)
 
 
 def test_optimize_designs_climbs_the_likelihood(exp):
