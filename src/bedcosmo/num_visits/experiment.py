@@ -1,4 +1,5 @@
 import contextlib
+import functools
 import io
 import math
 import os
@@ -28,6 +29,7 @@ from bedcosmo.util import (
     _central_params_as_dict,
     get_experiment_config_path,
     load_prior_flow_from_file,
+    parse_galaxy_sigma,
 )
 from bedcosmo.base import BaseExperiment
 from bedcosmo.custom_dist import EmpiricalPrior, constrained_prior_log_prob
@@ -67,6 +69,24 @@ s0 = {"u": 26.52, "g": 28.51, "r": 28.36, "i": 28.17, "z": 27.78, "y": 26.82}
 B = {"u": 23.05, "g": 22.25, "r": 21.2, "i": 20.46, "z": 19.61, "y": 18.6}
 
 fiducial_nvisits = {"u": 70, "g": 100, "r": 230, "i": 230, "z": 200, "y": 200}
+
+# Size prior behind galaxy_sigma="desi": Gaussian widths (arcsec) of the empirical prior's DESI
+# galaxies (Legacy Surveys half-light radii / 1.177, point sources as 0) against the r magnitude of
+# their DESI spectra. Each row of DESI_SIZES is a 1 mag bin of r, at the bin's median r: its
+# galaxies ranked by size and split into groups holding DESI_SIZE_FRACTIONS of them, each group at
+# its mean size. From experiments/num_visits/scripts/fit_desi_galaxy_sizes.py.
+DESI_SIZE_FRACTIONS = (0.20, 0.20, 0.20, 0.15, 0.11, 0.07, 0.04, 0.02, 0.01)
+DESI_SIZE_R_MAGS = (19.82, 20.60, 21.59, 22.69, 23.39, 24.13)
+DESI_SIZES = (
+    (0.29, 0.99, 1.42, 2.02, 3.05, 3.61, 4.95, 6.14, 8.66),
+    (0.35, 0.87, 1.18, 1.53, 1.91, 2.46, 3.21, 4.40, 5.67),
+    (0.15, 0.56, 0.81, 1.09, 1.44, 1.87, 2.44, 3.41, 6.07),
+    (0.06, 0.27, 0.42, 0.60, 0.82, 1.08, 1.42, 1.95, 3.42),
+    (0.00, 0.20, 0.28, 0.38, 0.50, 0.67, 0.90, 1.24, 2.21),
+    (0.00, 0.02, 0.20, 0.27, 0.35, 0.52, 0.69, 0.97, 1.53),
+)
+PSF_FWHM = 0.67  # arcsec
+
 # Sky brightness per arcsec^2 per second
 # At sky magnitude B[k]: flux = 10^(-0.4*(B[k] - s0[k])) photons/sec/arcsec^2
 sbar = {}
@@ -302,9 +322,7 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.stamp_size = stamp_size
         self.read_noise = read_noise
         self.dark_current = dark_current
-        self.galaxy_sigma = float(galaxy_sigma)
-        if self.galaxy_sigma <= 0:
-            raise ValueError(f"galaxy_sigma must be positive (arcsec), got {galaxy_sigma}")
+        self.galaxy_sigma = parse_galaxy_sigma(galaxy_sigma)
         self.mag_err_sys = float(mag_err_sys)
         if self.mag_err_sys < 0:
             raise ValueError(f"mag_err_sys must be non-negative (mag), got {mag_err_sys}")
@@ -312,10 +330,22 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         self.n_exp_per_visit = n_exp_per_visit
         self.exposure_time = exposure_time
         self.visit_time = exposure_time * n_exp_per_visit
-        self._base_img = self._calculate_base_profile()
-        # Matched-filter moments of the unit-flux stamp, sum(p^2) and sum(p^3) over its pixels.
-        self._stamp_m2 = float((self._base_img**2).sum())
-        self._stamp_m3 = float((self._base_img**3).sum())
+        if self.galaxy_sigma == "desi":
+            if "r" not in self.filters_list:
+                raise ValueError(
+                    "galaxy_sigma='desi' draws each galaxy's size given its r magnitude, but the "
+                    f"filters are {self.filters_list}"
+                )
+            fractions, self._size_r_mags, self._sizes = (
+                torch.tensor(table, device=self.device, dtype=torch.float64)
+                for table in (DESI_SIZE_FRACTIONS, DESI_SIZE_R_MAGS, DESI_SIZES)
+            )
+            self._size_log_weights = fractions.log()
+        else:
+            # Matched-filter moments of the unit-flux stamp, sum(p^2) and sum(p^3) over its pixels.
+            self._base_img = self._render_stamps([self.galaxy_sigma])[0]
+            self._stamp_m2 = float((self._base_img**2).sum())
+            self._stamp_m3 = float((self._base_img**3).sum())
         self._zeropoints = torch.tensor(
             [s0[band] for band in self.filters_list], device=self.device, dtype=torch.float64
         )
@@ -893,13 +923,15 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         return prior, latex_labels, model_parameters
 
     @profile_method
-    def _calculate_base_profile(self):
-        gal = galsim.Gaussian(flux=1.0, sigma=self.galaxy_sigma)
-        psf = galsim.Gaussian(fwhm=0.67)
-        profile = galsim.Convolve([gal, psf])
-        image = galsim.ImageD(self.stamp_size, self.stamp_size, scale=self.pixel_scale)
-        profile.drawImage(image=image)
-        return image.array.copy()
+    def _render_stamps(self, sigmas):
+        """Unit-flux stamps (n, stamp_size, stamp_size) of galaxies of width ``sigmas`` (arcsec)."""
+        psf = galsim.Gaussian(fwhm=PSF_FWHM)
+        stamps = np.empty((len(sigmas), self.stamp_size, self.stamp_size))
+        for stamp, sigma in zip(stamps, sigmas):
+            profile = galsim.Convolve([galsim.Gaussian(flux=1.0, sigma=sigma), psf])
+            image = galsim.ImageD(self.stamp_size, self.stamp_size, scale=self.pixel_scale)
+            stamp[:] = profile.drawImage(image=image).array
+        return stamps
 
     @profile_method
     def init_designs(
@@ -1587,8 +1619,37 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         # Convert back to float64 for consistency
         return F_per_AA.to(torch.float64)
 
+    def _galaxy_sizes(self, r_mags, size_group=None):
+        """Widths (arcsec) of DESI galaxies with r magnitudes ``r_mags`` (...), from ``DESI_SIZES``.
+
+        ``size_group`` picks a size group (0 the smallest) and broadcasts with ``r_mags``. Without
+        it, a leading axis holds every group. Sizes are linear in r between the table's magnitudes
+        and constant beyond them.
+        """
+        if size_group is None:
+            size_group = torch.arange(self._sizes.shape[1], device=self.device)
+            size_group = size_group.reshape(-1, *[1] * r_mags.dim())
+        r_mags = r_mags.clamp(self._size_r_mags[0], self._size_r_mags[-1])
+        i = torch.searchsorted(self._size_r_mags, r_mags).clamp(min=1)
+        low, high = self._size_r_mags[i - 1], self._size_r_mags[i]
+        weight = (r_mags - low) / (high - low)
+        return self._sizes[i - 1, size_group] * (1 - weight) + self._sizes[i, size_group] * weight
+
+    def _stamp_moments(self, sizes):
+        """sum(p^2) and sum(p^3) over the pixels p of unit-flux stamps of galaxies of width ``sizes``.
+
+        Closed form of the ``_render_stamps`` image: galaxy and PSF are round Gaussians, so p is a
+        product of a row and a column profile.
+        """
+        psf_sigma = PSF_FWHM / math.sqrt(8 * math.log(2))
+        edges = torch.arange(self.stamp_size + 1, device=self.device, dtype=torch.float64)
+        edges = (edges - self.stamp_size / 2) * self.pixel_scale
+        width = (2 * (sizes**2 + psf_sigma**2)).sqrt().unsqueeze(-1)
+        profile = 0.5 * torch.erf(edges / width).diff(dim=-1)
+        return profile.pow(2).sum(-1) ** 2, profile.pow(3).sum(-1) ** 2
+
     @profile_method
-    def _magnitude_errors(self, mags, nvisits):
+    def _magnitude_errors(self, mags, nvisits, size_group=None):
         """Magnitude errors of a matched filter on the source's postage stamp.
 
         A source of F electrons per visit puts F p in each pixel of the unit-flux stamp p, on a
@@ -1600,13 +1661,18 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         ``mag_err_cap`` bounds the total.
 
         ``mags`` and ``nvisits`` are (..., num_filters) and broadcast. Differentiable in both.
+        With ``galaxy_sigma='desi'`` a leading axis holds the errors for every size group, unless
+        ``size_group`` (..., 1) names each source's own.
         """
         flux = 10.0 ** (-0.4 * (mags - self._zeropoints)) * self.visit_time
-        snr2 = (
-            nvisits
-            * (flux * self._stamp_m2) ** 2
-            / (flux * self._stamp_m3 + self._background_var * self._stamp_m2)
-        )
+        if self.galaxy_sigma == "desi":
+            r_mags = mags[..., self.filters_list.index("r"), None]
+            # Batch axes that only nvisits has, so that the size groups stay in front of them.
+            r_mags = r_mags.reshape((1,) * (nvisits.dim() - mags.dim()) + r_mags.shape)
+            m2, m3 = self._stamp_moments(self._galaxy_sizes(r_mags, size_group))
+        else:
+            m2, m3 = self._stamp_m2, self._stamp_m3
+        snr2 = nvisits * (flux * m2) ** 2 / (flux * m3 + self._background_var * m2)
         coeff = 2.5 / math.log(10.0)
         # sigma^2 = (coeff / SNR)^2 + mag_err_sys^2, written as an SNR^2.
         snr2 = snr2 / (1.0 + snr2 * (self.mag_err_sys / coeff) ** 2)
@@ -1643,13 +1709,22 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         theta alone; the diagonal covariance on both, since the photometric errors follow the
         source's brightness and the visits.
 
+        With ``galaxy_sigma='desi'`` the errors also follow the galaxy's size, which is unknown.
+        Given a ``size_group`` in ``parameters`` the likelihood is the Gaussian for that size;
+        without one it is averaged over the size prior, a mixture of one Gaussian per group.
+
         Returns:
-            mean (..., num_filters) and covariance (..., num_filters, num_filters).
+            mean (..., num_filters) and covariance (..., num_filters, num_filters). For the
+            mixture, the covariance has a leading axis of K groups, and their log-weights (K,)
+            come third.
         """
         means = self._model_magnitudes(parameters)
-        sigmas = self._magnitude_errors(means, torch.as_tensor(nvisits, dtype=torch.float64,
-                                                               device=self.device))
-        return means, torch.diag_embed(sigmas**2)
+        nvisits = torch.as_tensor(nvisits, dtype=torch.float64, device=self.device)
+        size_group = parameters.get("size_group")
+        covariance = torch.diag_embed(self._magnitude_errors(means, nvisits, size_group) ** 2)
+        if self.galaxy_sigma == "desi" and size_group is None:
+            return means, covariance, self._size_log_weights
+        return means, covariance
 
     @profile_method
     def pyro_model(self, nvisits):
@@ -1675,6 +1750,9 @@ class NumVisits(BaseExperiment, CosmologyMixin):
                 if name in self.prior:
                     value = pyro.sample(name, self.prior[name].expand(batch_shape).to_event(0))
                     parameters[name] = value.unsqueeze(-1)
+        if self.galaxy_sigma == "desi":
+            groups = dist.Categorical(logits=self._size_log_weights).expand(batch_shape)
+            parameters["size_group"] = pyro.sample("size_group", groups).unsqueeze(-1)
         means, covariance = self.likelihood(parameters, nvisits)
         return pyro.sample(self.observation_labels[0], dist.MultivariateNormal(means, covariance))
 
@@ -1748,12 +1826,21 @@ class NumVisits(BaseExperiment, CosmologyMixin):
         nvisits = torch.stack([flat(designs, str(b)) for b in self.design_labels], dim=-1)
         y = torch.stack([flat(features, f"y_{b}") for b in self.design_labels], dim=-1)  # (nX, F)
 
-        mean, covariance = self.likelihood(parameters, nvisits[:, None])  # (.., nP, F), (nD, nP, F, F)
-        L_inv = torch.linalg.inv(torch.linalg.cholesky(covariance))
-        log_det = torch.diagonal(L_inv, dim1=-2, dim2=-1).log().sum(-1)  # -log|L|
-        mean = mean.expand(L_inv.shape[:-1])
-        white = torch.einsum("dpij,xdpj->xdpi", L_inv, y[:, None, None, :] - mean[None])
-        log_likelihood = -0.5 * white.pow(2).sum(-1) + log_det  # (nX, nD, nP)
+        # (.., nP, F), (nD, nP, F, F), or with unknown sizes (K, nD, nP, F, F) and (K,)
+        mean, covariance, *log_weights = self.likelihood(parameters, nvisits[:, None])
+        if not log_weights:
+            covariance, log_weights = covariance[None], [mean.new_zeros(1)]
+        mean = mean.expand(covariance.shape[1:-1])
+
+        def log_density(covariance):
+            L_inv = torch.linalg.inv(torch.linalg.cholesky(covariance))
+            log_det = torch.diagonal(L_inv, dim1=-2, dim2=-1).log().sum(-1)  # -log|L|
+            white = torch.einsum("dpij,xdpj->xdpi", L_inv, y[:, None, None, :] - mean[None])
+            return -0.5 * white.pow(2).sum(-1) + log_det  # (nX, nD, nP)
+
+        log_likelihood = functools.reduce(
+            torch.logaddexp, (log_density(c) + w for c, w in zip(covariance, *log_weights))
+        )
         likelihood = torch.exp(log_likelihood - log_likelihood.max())
         shape = tuple(features.shape) + tuple(designs.shape) + tuple(params.shape)
         return jnp.asarray(likelihood.reshape(shape).cpu().numpy())

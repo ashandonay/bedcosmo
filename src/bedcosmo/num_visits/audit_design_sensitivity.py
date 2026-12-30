@@ -58,12 +58,16 @@ def main():
     with torch.no_grad():
         flux = exp._observed_spectral_flux(z, a=a, log_s=log_s)
         means = exp._calculate_magnitudes(flux)
+    size_group = None
+    if exp.galaxy_sigma == "desi":
+        weights = exp._size_log_weights.exp()
+        size_group = torch.multinomial(weights, args.outer, replacement=True)[:, None]
 
     # The same galaxy sample is used for every design.  Only the likelihood
     # error model changes with visit allocation.
     errors = []
     for design in designs:
-        errors.append(exp._magnitude_errors(means, design).detach().cpu().numpy())
+        errors.append(exp._magnitude_errors(means, design, size_group).detach().cpu().numpy())
     errors = np.stack(errors, axis=1)  # outer, design, band
     means_np = means.detach().cpu().numpy()
     designs_np = designs.detach().cpu().numpy()
@@ -75,7 +79,10 @@ def main():
     missing_desi_unit_errors = []
     for design in designs:
         missing_desi_unit_errors.append(
-            exp._magnitude_errors(missing_desi_unit_means, design).detach().cpu().numpy()
+            exp._magnitude_errors(missing_desi_unit_means, design, size_group)
+            .detach()
+            .cpu()
+            .numpy()
         )
     missing_desi_unit_errors = np.stack(missing_desi_unit_errors, axis=1)
     missing_desi_unit_means_np = missing_desi_unit_means.detach().cpu().numpy()

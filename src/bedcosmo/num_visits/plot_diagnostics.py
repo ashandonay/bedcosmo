@@ -19,8 +19,13 @@ import torch
 sys.path.insert(0, "src")
 from bedcosmo.num_visits import NumVisits
 from bedcosmo.num_visits.experiment import s0, sbar
+from bedcosmo.util import parse_galaxy_sigma
 
 PLOTS_DIR = Path(__file__).resolve().parent / "plots"
+
+# With galaxy_sigma "desi" the plots show galaxies of typical size: the middle fifth of the size
+# prior at each galaxy's r magnitude (index in DESI_SIZE_FRACTIONS).
+TYPICAL_SIZE_GROUP = 2
 
 
 def _save(fig, fname):
@@ -139,7 +144,13 @@ def decompose_errors(exp, z_grid):
     sbar_arr = np.array([sbar[band] for band in exp.filters_list])
 
     fluxes = 10.0 ** (-0.4 * (mags - s0_arr)) * nvisits_np * exp.visit_time
-    pixels = fluxes[..., np.newaxis, np.newaxis] * exp._base_img
+    if exp.galaxy_sigma == "desi":  # one stamp per galaxy, the same in every band
+        r_mags = torch.tensor(mags[:, exp.filters_list.index("r")], device=exp.device)
+        sizes = exp._galaxy_sizes(r_mags, TYPICAL_SIZE_GROUP).cpu().numpy()
+        stamps = exp._render_stamps(sizes)[:, np.newaxis]
+    else:
+        stamps = exp._base_img
+    pixels = fluxes[..., np.newaxis, np.newaxis] * stamps
 
     signal = (pixels**2).sum(axis=(-2, -1))
 
@@ -242,16 +253,18 @@ def plot_sigma_decomposition(temperature, filters_list, galaxy_sigma, mag_err_sy
         ax.set_xlabel("Redshift", fontsize=11)
         ax.legend(fontsize=8, loc="best")
 
+    size = galaxy_sigma if galaxy_sigma == "desi" else f"{galaxy_sigma:g}"
     fig.suptitle(
         f"Magnitude Error Decomposition: T = {temperature:.0f} K, nominal visits, "
-        f"galaxy sigma {galaxy_sigma:g} arcsec, systematic {mag_err_sys:g} mag",
+        f"galaxy sigma [arcsec]: {size}{' (typical size)' if size == 'desi' else ''}, "
+        f"systematic [mag]: {mag_err_sys:g}",
         fontsize=14, y=1.01,
     )
     fig.tight_layout()
     _save(
         fig,
         f"sigma_decomposition_T{temperature:.0f}_{''.join(filters_list)}"
-        f"_size{galaxy_sigma:g}_sys{mag_err_sys:g}.png",
+        f"_size{size}_sys{mag_err_sys:g}.png",
     )
     plt.show()
 
@@ -268,6 +281,7 @@ def compute_likelihood_components(exp, z_grid, m_obs, nvisits):
     sigmas = exp._magnitude_errors(
         torch.tensor(m_model, device=exp.device, dtype=torch.float64),
         nvisits_exp,
+        TYPICAL_SIZE_GROUP,
     ).detach().cpu().numpy()
 
     raw_residual_sq = np.sum((m_obs - m_model) ** 2, axis=-1)
@@ -335,11 +349,12 @@ def plot_degeneracy(
         ax_loglik.legend(fontsize=9, loc="lower left")
 
     fig.tight_layout()
+    size = galaxy_sigma if galaxy_sigma == "desi" else f"{galaxy_sigma:g}"
     cap_str = f"cap{mag_err_cap}" if mag_err_cap is not None else "nocap"
     _save(
         fig,
         f"degeneracy_decomposition_multiT_{''.join(filters_list)}_{cap_str}"
-        f"_size{galaxy_sigma:g}_sys{mag_err_sys:g}.png",
+        f"_size{size}_sys{mag_err_sys:g}.png",
     )
     plt.show()
 
@@ -438,8 +453,8 @@ def _parse_cap(s):
 
 
 def _add_noise_args(p):
-    p.add_argument("--galaxy-sigma", type=float, default=2.0,
-                   help="Gaussian width of the galaxy (arcsec)")
+    p.add_argument("--galaxy-sigma", type=parse_galaxy_sigma, default=2.0,
+                   help="Gaussian width of the galaxy (arcsec), or 'desi' for the typical size at each r")
     p.add_argument("--mag-err-sys", type=float, default=0.0,
                    help="Systematic magnitude error, added in quadrature (mag)")
 

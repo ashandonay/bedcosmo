@@ -492,7 +492,7 @@ With `--budget` as well, the pilot chooses n_outer and n_inner first, and the po
 
 A design directory's `provenance.json` records the bounds its pool was drawn from, and `--optimize-design` refuses design_args bounds that differ from them, because the gain would then compare regions as well as designs. Override `--design-lower`, `--design-upper` or `--design-sum-lower`/`--design-sum-upper` to match the pool. For num_tracers emulators, gradients need tracer-forecast-emulator 0.3.3 or later; earlier versions decode the network output in place and autograd fails.
 
-Every experiment implements `likelihood`, the single definition of its Gaussian model that `pyro_model` samples from and the grid calculation evaluates. `nmc` and `vnmc` need the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow's own EIG.
+Every experiment implements `likelihood`, the single definition of its Gaussian model that `pyro_model` samples from and the grid calculation evaluates. `nmc` and `vnmc` need the likelihood in closed form, so it does not apply to EIG over a parameter subset (nuisances would need their own inner integral) or to simulator-only likelihoods; those need the flow's own EIG. The exception is an unknown that only changes the noise, such as a galaxy's size in num_visits: `likelihood` then returns a mixture of Gaussians, already averaged over it.
 
 ## Grid EIG Calculation
 

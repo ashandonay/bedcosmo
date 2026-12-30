@@ -7,6 +7,7 @@ parameter grid predicts, so they are not uniform but still span the same bounds 
 import numpy as np
 import pyro
 import pytest
+import torch
 
 from bedcosmo.grid_calc import GridCalculation
 from bedcosmo.util import init_experiment
@@ -14,6 +15,10 @@ from bedcosmo.util import init_experiment
 
 @pytest.fixture(scope="module")
 def exp():
+    return _experiment()
+
+
+def _experiment(**kwargs):
     return init_experiment(
         cosmo_exp="num_visits",
         prior_args_path="prior_args_gamma.yaml",
@@ -21,6 +26,7 @@ def exp():
         cosmo_model="bb",
         norm_mode="bolometric",
         device="cpu",
+        **kwargs,
     )
 
 
@@ -46,3 +52,17 @@ def test_adaptive_feature_axes_are_denser_inside_the_same_bounds(exp, tmp_path):
         np.testing.assert_allclose(axis[[0, -1]], uniform[name][[0, -1]])
         steps = np.diff(axis)
         assert steps.min() < 0.9 * steps.max()
+
+
+def test_feature_axes_hold_the_errors_of_the_largest_galaxies(tmp_path):
+    exp = _experiment(galaxy_sigma="desi")
+    axes = _feature_axes(exp, tmp_path, adaptive=False)
+    pyro.set_rng_seed(0)
+    # A bright and a faint galaxy inside the parameter grid's redshift range, at the fewest visits.
+    few = exp.designs.min(0).values.double()
+    mags = exp._model_magnitudes({"z": torch.tensor([[0.2], [1.0]], dtype=torch.float64)})
+    errors = exp._magnitude_errors(mags, few).clamp(max=5.0)  # every size group
+    for i, band in enumerate(exp.design_labels):
+        axis = axes[f"y_{band}"]
+        assert axis[0] <= (mags - 4 * errors)[..., i].min()
+        assert axis[-1] >= (mags + 4 * errors)[..., i].max()

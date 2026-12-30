@@ -1891,6 +1891,19 @@ def parse_bool_arg(value):
     raise argparse.ArgumentTypeError(f"Expected true or false, got {value!r}")
 
 
+def parse_galaxy_sigma(value):
+    """num_visits galaxy size: a positive Gaussian width in arcsec, or the word ``desi``."""
+    if value == "desi":
+        return value
+    try:
+        sigma = float(value)
+    except ValueError:
+        sigma = np.nan
+    if not sigma > 0:
+        raise ValueError(f"galaxy_sigma must be 'desi' or a positive width (arcsec), got {value!r}")
+    return sigma
+
+
 def add_config_args(parser, config, skip_keys):
     """Register a ``--kebab-case`` override flag on ``parser`` for each key of a train_args block.
 
@@ -1907,7 +1920,7 @@ def add_config_args(parser, config, skip_keys):
                               help=f'Override {key} (default: None)')
             continue
 
-        arg_type = type(value)
+        arg_type = parse_galaxy_sigma if key == "galaxy_sigma" else type(value)
         cli_key = key.replace("_", "-")
         if isinstance(value, bool):
             parser.add_argument(
