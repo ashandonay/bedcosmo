@@ -240,11 +240,16 @@ class NumTracers(BaseExperiment, CosmologyMixin):
                 if value:
                     raise ValueError(f"{name} is BAO-only; got {name}={value!r} with analysis='shapefit'.")
         # Add DESI's systematic covariance (tracer_forecast_emulator.desi_syst) to the
-        # emulators' statistical one. It is fixed, so more tracers do not reduce it. Scaling
-        # mode adds nothing: it starts from DESI's published errors, which include it. The
-        # default is off because runs from before this option don't record it; train_args.yaml
-        # turns it on.
+        # emulators' statistical one. More tracers reduce it little. Scaling mode adds
+        # nothing: it starts from DESI's published errors, which include it. The default is
+        # off because runs from before this option don't record it; train_args.yaml turns it on.
         self.apply_desi_syst = apply_desi_syst and likelihood_mode == "emulator"
+        if self.apply_desi_syst and self.analysis == "shapefit" and self.covariance_cosmology != fiducial:
+            raise ValueError(
+                "apply_desi_syst with analysis='shapefit' needs emulator_covariance='fiducial': DESI adds "
+                "these systematics to the power spectrum, so their effect on the parameters depends on "
+                "cosmology, and it is tabulated at the fiducial one only. Use that, or turn "
+                f"apply_desi_syst off; got emulator_covariance={emulator_covariance!r}.")
         # Evaluate the BAO means at each tracer bin's effective redshift for the
         # design's N_tracers (tracer_forecast_emulator util.effective_redshift, DESI 2024 III
         # Eq. 2.1 in the fiducial frame) instead of desi_data.csv's fixed DR1 z. The
@@ -2535,7 +2540,8 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         return self._sqrtn_ref_cov_cache
 
     def _bao_syst_covariance(self, parameters):
-        """DESI's systematic covariance of the BAO data vector, (..., n_data, n_data).
+        """DESI's systematic covariance of the BAO data vector, (..., n_data, n_data): fixed
+        fractional errors of the distances, the same for every design.
 
         ``desi_syst`` gives it per tracer bin as a fraction of the distances, which are the
         model's at the covariance's cosmology (``parameters`` are used only when
@@ -2847,6 +2853,22 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             *[features[p].to(torch.float64) for p in emu["param_names"]]), dim=-1)
         return self._emulator_predict(emu, x)
 
+    def _shapefit_syst_fraction(self, tracer_bin, n_tracers):
+        """DESI's fractional systematic covariance (..., 4, 4) of one bin at N_tracers (...).
+
+        ``desi_syst.desi_syst_cov`` in torch, so that gradients reach the design: entries
+        linear in ln N between the table's points and constant past its ends.
+        """
+        from tracer_forecast_emulator.desi_syst import shapefit_table
+
+        grid, covs = shapefit_table()[tracer_bin]
+        log_n = torch.as_tensor(np.log(grid), device=self.device, dtype=torch.float64)
+        covs = torch.as_tensor(covs, device=self.device, dtype=torch.float64)
+        x = torch.log(n_tracers.to(torch.float64)).clamp(log_n[0], log_n[-1])
+        i = torch.searchsorted(log_n, x.detach().contiguous()).clamp(1, len(log_n) - 1)
+        w = ((x - log_n[i - 1]) / (log_n[i] - log_n[i - 1]))[..., None, None]
+        return covs[i - 1] * (1 - w) + covs[i] * w
+
     def _shapefit_cov_block(self, sigma, rho):
         """4x4 covariance from sigma (..., 4) and the row-major upper-triangle rho (..., 6).
 
@@ -2883,11 +2905,9 @@ class NumTracers(BaseExperiment, CosmologyMixin):
         the sampled cosmology, and the covar emulator its 4x4 covariance at the same N and
         the cosmology ``emulator_covariance`` selects. Under ``likelihood_mode="scaling"`` the
         block is DESI's published one times N_nominal / N instead (sigma ~ 1/sqrt(N)).
-        ``apply_desi_syst`` adds DESI's fixed systematic covariance to the emulator's block.
+        ``apply_desi_syst`` adds DESI's systematic covariance to the emulator's block.
         Bins are independent (distinct redshift slices), so off-diagonal blocks are zero.
         """
-        from tracer_forecast_emulator.desi_syst import desi_syst_cov
-
         n_q = len(self.shapefit_quantities)
         cov_parameters = (parameters if self.covariance_cosmology is None
                           else self._shapefit_parameters(self.covariance_cosmology))
@@ -2902,11 +2922,10 @@ class NumTracers(BaseExperiment, CosmologyMixin):
             pred = self._shapefit_predict("covar", tracer_bin, n, cov_parameters)
             block = self._shapefit_cov_block(pred[..., :n_q], pred[..., n_q:])
             if self.apply_desi_syst:
-                # A fraction of qiso, qap and f_sigmar at the covariance's cosmology; m's is absolute.
-                values = (means[-1] if self.covariance_cosmology is None
-                          else self._shapefit_predict("mean", tracer_bin, n, cov_parameters))
+                # A fraction of qiso, qap and f_sigmar at the fiducial cosmology; m's is absolute.
+                values = self._shapefit_predict("mean", tracer_bin, n, cov_parameters)
                 values = torch.cat([values[..., :3], torch.ones_like(values[..., 3:])], dim=-1)
-                syst = torch.as_tensor(desi_syst_cov("shapefit", tracer_bin), device=values.device)
+                syst = self._shapefit_syst_fraction(tracer_bin, n)
                 block = block + syst * values.unsqueeze(-1) * values.unsqueeze(-2)
             blocks.append(block)
         mean = torch.cat(means, dim=-1)

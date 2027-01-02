@@ -290,7 +290,12 @@ The extended BAO models (`base_omegak`, `base_w`, `base_w_wa`, `base_omegak_w_wa
 
 `apply_desi_syst: true`, which every `train_args.yaml` block sets, adds DESI DR1's systematic errors to the emulators' covariance, which is statistical only. It works for both analyses. `--apply-desi-syst false` turns it off, to see what a design would gain if the systematics were gone. It adds nothing under `likelihood_mode: scaling`, which starts from DESI's published errors and so already includes them. The constructor default is `false`, because runs from before the option don't record it and were trained without it.
 
-Each tracer bin gets one fixed covariance from `tracer_forecast_emulator.desi_syst`: 2x2 in (D_H, D_M) or 1x1 in D_V for BAO, 4x4 in (q_iso, q_ap, f_σr, m) for ShapeFit. It is a fraction of each quantity at the covariance's cosmology (absolute for m), and it does not depend on the design, so its share of the error grows with the tracer count. The effect is small for BAO. For ShapeFit it is large enough to move the optimal design, mostly through QSO and ELG. Lya QSO has no entry and is unchanged. Keeping it fixed is an assumption: it reflects DESI's DR1 modeling of how galaxies populate halos.
+The numbers come from `tracer_forecast_emulator.desi_syst` and follow DESI's own treatment. Lya QSO has none and is unchanged.
+
+- **BAO**: 0.245% in q_iso and 0.3% in q_ap for every tracer bin, the budget DESI states. It is a fixed fraction of the distances at the covariance's cosmology, whatever the design. The effect is small.
+- **ShapeFit**: DESI adds its systematics (galaxy-halo connection, window rotation, imaging) to the power spectrum covariance. Their effect on (q_iso, q_ap, f_σr, m) was forecast at each tracer count, and the likelihood interpolates it at the design's. It changes much less with the count than the statistical error, so its share of the error grows with more tracers, enough to move the optimal design, mostly through QSO. It is tabulated at the fiducial cosmology only, so ShapeFit needs `emulator_covariance: fiducial` and raises otherwise.
+
+DESI's systematics are taken at their DR1 size. Better modeling of how galaxies populate halos would shrink them.
 
 ### `vary_z_eff`
 

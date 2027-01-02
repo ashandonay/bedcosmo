@@ -1,7 +1,7 @@
-"""NumTracers ``apply_desi_syst``: DESI's systematic errors as a fixed covariance, for both analyses.
+"""NumTracers ``apply_desi_syst``: DESI's systematic covariance added to the emulators', for both analyses.
 
-The added part must equal tracer-forecast-emulator's table times the model's own values, and
-must not change with the design. Needs the emulator checkpoints under $SCRATCH; skipped
+The added part must equal tracer-forecast-emulator's `desi_syst` times the model's own values:
+the same for every design for BAO, at the design's counts for ShapeFit. Needs the emulator checkpoints under $SCRATCH; skipped
 when they are absent.
 """
 import os
@@ -65,21 +65,40 @@ def test_bao_systematic_part_follows_theta_only_with_the_cosmology_covariance():
     assert not torch.allclose(theta, fixed_b, rtol=1e-3, atol=0.0)
 
 
-@pytest.mark.parametrize("covariance", ["fiducial", "cosmology"])
-def test_shapefit_adds_a_fixed_block_per_bin(covariance):
+def _shapefit_fiducial(exp):
+    return {n: torch.tensor([[exp._SHAPEFIT_FIDUCIAL[n]]], dtype=torch.float64) for n in exp.cosmo_params}
+
+
+def test_shapefit_adds_the_table_at_each_designs_counts():
     designs = torch.tensor([[0.039, 0.278, 0.431, 0.252], [0.05, 0.25, 0.1, 0.6]], dtype=torch.float64)
-    exp = _make_exp("shapefit")
-    fid = {n: torch.tensor([[exp._SHAPEFIT_FIDUCIAL[n]]], dtype=torch.float64) for n in exp.cosmo_params}
-    exp, mean, added = _added("shapefit", designs, fid, emulator_covariance=covariance)
+    exp, mean, added = _added("shapefit", designs, _shapefit_fiducial(_make_exp("shapefit")))
+    counts = exp._shapefit_n_tracers(designs)
     expected = np.zeros(added.shape)
     for d in range(2):
         for i, tracer_bin in enumerate(exp.shapefit_bins):
             s = slice(4 * i, 4 * i + 4)
             values = np.append(mean[d, s].numpy()[:3], 1.0)
-            expected[d, s, s] = desi_syst.add_desi_syst(np.zeros((4, 4)), "shapefit", tracer_bin, values)
+            expected[d, s, s] = desi_syst.add_desi_syst(
+                np.zeros((4, 4)), "shapefit", tracer_bin, values, N_tracers=float(counts[d, i]))
     np.testing.assert_allclose(added.numpy(), expected, rtol=1e-5, atol=1e-12)
-    # z_eff(N) moves f_sigmar by a few percent; otherwise the block ignores the design.
-    np.testing.assert_allclose(added[0].numpy(), added[1].numpy(), rtol=0.1, atol=1e-9)
+
+
+def test_shapefit_systematics_match_numpy_and_carry_gradients():
+    exp = _make_exp("shapefit", apply_desi_syst=True)
+    for tracer_bin in exp.shapefit_bins:
+        grid, _ = desi_syst.shapefit_table()[tracer_bin]
+        n = torch.tensor(np.geomspace(grid[0] / 2, grid[-1] * 2, 12).reshape(3, 4), requires_grad=True)
+        got = exp._shapefit_syst_fraction(tracer_bin, n)
+        np.testing.assert_allclose(got.detach().numpy(), desi_syst.desi_syst_cov("shapefit", tracer_bin, n.detach().numpy()),
+                                   rtol=1e-9, atol=1e-15)
+        got[..., 0, 0].sum().backward()
+        assert torch.isfinite(n.grad).all() and (n.grad != 0).any()
+
+
+@pytest.mark.parametrize("covariance", ["cosmology", {"omega_cdm": 0.13}])
+def test_shapefit_systematics_need_the_fiducial_covariance(covariance):
+    with pytest.raises(ValueError, match="needs emulator_covariance='fiducial'"):
+        _make_exp("shapefit", apply_desi_syst=True, emulator_covariance=covariance)
 
 
 @pytest.mark.parametrize("analysis", ["bao", "shapefit"])
