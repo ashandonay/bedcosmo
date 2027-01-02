@@ -32,11 +32,13 @@ def _parse_args():
     p.add_argument("--dataset", default="dr1", help="DESI dataset (dr1, dr2, ...)")
     p.add_argument("--cosmo-model", default="base", help="Cosmology model (selects emulator set)")
     p.add_argument("--analysis", default="bao")
+    p.add_argument("--emulator-space", default="fourier", choices=["fourier", "config"],
+                   help="Forecast space of the BAO emulators")
     p.add_argument("--prior-args-path", default="prior_args_hrdrag.yaml")
     p.add_argument("--design-args-path", default=None,
                    help="Defaults to design_args_<dataset>.yaml")
     p.add_argument("--apply-desi-syst", action="store_true",
-                   help="Inflate sigma_stat -> sigma_tot with DESI's systematic budget")
+                   help="Add DESI's fixed systematic covariance to the emulators' statistical one")
     p.add_argument("--output", default=None,
                    help="Output .npy path. Default: "
                         "$SCRATCH/bedcosmo/num_tracers/ref_cov/ref_cov_emulator_<dataset>_<model>.npy")
@@ -55,6 +57,8 @@ def main():
         analysis=args.analysis,
         cosmo_model=args.cosmo_model,
         likelihood_mode="emulator",  # loads the covariance emulators
+        emulator_space=args.emulator_space,
+        emulator_covariance="fiducial",  # the systematic covariance is at this cosmology too
         include_D_M=True,
         include_D_V=True,
         device="cpu",
@@ -62,13 +66,12 @@ def main():
     )
 
     # The emulator covariance at nominal-design N and the DESI fiducial cosmology --
-    # the matrix cached as self._sqrtn_ref_cov_cache. This is the statistical cov; the
-    # DESI-systematic inflation (if requested) is applied on top, matching how the
+    # the matrix cached as self._sqrtn_ref_cov_cache. This is the statistical cov;
+    # DESI's systematic covariance (if requested) is added on top, matching how the
     # emulator likelihood path composes them.
     cov = exp._sqrtn_fiducial_cov_ref()
     if args.apply_desi_syst:
-        exp.apply_desi_syst = True
-        cov = exp._maybe_apply_desi_syst(cov)
+        cov = cov + exp._bao_syst_covariance({})
     cov = cov.detach().cpu().numpy().astype(np.float64)
 
     # Resolve output path (default under SCRATCH so we never touch the read-only data dir).
