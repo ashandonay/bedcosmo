@@ -62,8 +62,8 @@ def compute_numtracers_side():
         "Om": torch.tensor([[OM_FID]], dtype=torch.float64),
         "hrdrag": torch.tensor([[HRD_RAW_FID]], dtype=torch.float64),
     }
-    # Statistical-only emulator covariance, then DESI-systematic-inflated (the new
-    # NumTracers `apply_desi_syst` option). rho is unchanged by the diagonal inflation.
+    # Statistical-only emulator covariance, then with DESI's fixed systematic covariance
+    # added (NumTracers' `apply_desi_syst` option).
     # passed_ratio drives the emulator N_tracers feed (computed once, reused).
     passed_ratio = exp.calc_passed(cr)
     cov = exp._build_emulator_covariance(passed_ratio, params)[0]
@@ -205,8 +205,7 @@ def report_and_plot(nt, cs, workdir):
     ax1.grid(axis="y", alpha=0.3)
 
     # rho(DH,DM) for the anisotropic bins (iso bins have no DH-DM correlation).
-    # The diagonal syst inflation leaves rho unchanged, so there is no separate
-    # emulator+syst bar here.
+    # rho is the statistical one: the emulator's target.
     xr = np.arange(len(rho_labels))
     wr = 0.27
     ax3.bar(xr - wr, rho_cs, wr, label=L_GT, color=C_GT)

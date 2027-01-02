@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): every PR bumps the version in
 `pyproject.toml` and `src/bedcosmo/__init__.py` and adds an entry here (see `AGENTS.md`).
 
+## [0.18.0] - 2027-01-02
+
+### Added
+
+- num_tracers: `apply_desi_syst` works with `analysis: shapefit` and `emulator_covariance: fiducial`. It adds the effect of
+  DESI's published systematic covariance of the power spectrum (HOD, window and imaging terms) at each design's tracer counts.
+
+### Changed
+
+- num_tracers: `train_args.yaml` turns `apply_desi_syst` on in every block, so new emulator-mode runs include DESI's systematic
+  errors. ShapeFit's optimal designs move away from QSO and their gains fall; BAO's barely change. Earlier runs load as they
+  were trained, and `--apply-desi-syst false` gives the statistical errors alone.
+- num_tracers: for BAO, `apply_desi_syst` adds the budget DESI states, 0.245% in q_iso and 0.3% in q_ap for every tracer, as a
+  fixed covariance. It used to scale each sigma by a constant ratio, so the systematic part shrank as tracers were added. It has no effect with
+  `likelihood_mode: scaling`, whose errors are DESI's published ones. Needs the tracer-forecast-emulator version with `desi_syst.py` (0.8.2).
+
+### Fixed
+
+- num_tracers: `generate_ref_cov.py` failed because it never set the emulators' forecast space. It now takes
+  `--emulator-space` (default `fourier`).
+
 ## [0.17.1] - 2026-12-29
 
 ### Added
